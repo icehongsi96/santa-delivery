@@ -39,6 +39,17 @@ const PRESENTS := ["present-a-cube", "present-a-round", "present-a-rectangle",
 const PROPS := [["snowman", 1.9], ["snowman-hat", 1.9], ["rocks-small", 1.6], ["rocks-medium", 1.5],
 	["snow-pile", 2.5], ["bench", 2.0], ["candy-cane-red", 3.0], ["rocks-large", 1.3]]
 
+const SETTINGS_PATH := "user://settings.cfg"
+# 시점: [이름, 카메라 높이, 뒤쪽 거리, 옆 거리, 바라보는 높이, 바라보는 앞쪽 거리]
+const CAM_VIEWS := [
+	["기본", 3.5, 11.5, 0.0, -4.0, -12.0],
+	["높게", 8.0, 10.0, 0.0, -5.0, -12.0],
+	["내려다보기", 15.0, 5.0, 0.0, -6.0, -8.0],
+	["멀리", 7.0, 19.0, 0.0, -4.0, -12.0],
+	["왼쪽 옆", 5.0, 9.0, -8.0, -4.0, -12.0],
+	["오른쪽 옆", 5.0, 9.0, 8.0, -4.0, -12.0],
+]
+
 static var quick_start: bool = false
 
 var state: State = State.TITLE
@@ -78,6 +89,14 @@ var score_label: Label
 var time_label: Label
 var combo_label: Label
 var center_label: Label
+var view_label: Label
+
+var cam_view := 0
+var cam_height := 0.0   # Q/E 로 더하는 높이
+var cam_dist := 0.0     # 마우스 휠로 더하는 거리
+var cam_off := Vector3(0.0, 3.5, 11.5)
+var cam_look := Vector2(-4.0, -12.0)
+var view_hint := 0.0
 
 
 func _ready() -> void:
@@ -89,6 +108,7 @@ func _ready() -> void:
 		var f := FileAccess.open(BEST_PATH, FileAccess.READ)
 		if f:
 			best = f.get_32()
+	_load_settings()
 	has_models = ResourceLoader.exists(MODEL_DIR + "cabin-corner.glb")
 	_build_world()
 	_build_stars()
@@ -103,7 +123,7 @@ func _ready() -> void:
 		_start_game()
 	else:
 		_play_music("music_title.mp3")
-		center_label.text = "산타의 선물 배달\n\n굴뚝 위 초록 고리에 선물을 떨어뜨리세요!\n황금 집은 3배 점수 + 시간 3초\n\nA/D 좌우   W/S 고도   Space 선물\n\nSpace 를 눌러 시작"
+		center_label.text = "산타의 선물 배달\n\n굴뚝 위 초록 고리에 선물을 떨어뜨리세요!\n황금 집은 3배 점수 + 시간 3초\n\nA/D 좌우   W/S 고도   Space 선물\nC 시점 변경   Q/E 카메라 높이   휠 거리\n\nSpace 를 눌러 시작"
 
 
 # ---------------------------------------------------------------- 만들기
@@ -397,8 +417,42 @@ func _build_hud() -> void:
 	combo_label = _make_label(Control.PRESET_TOP_WIDE, HORIZONTAL_ALIGNMENT_RIGHT, 34)
 	center_label = _make_label(Control.PRESET_FULL_RECT, HORIZONTAL_ALIGNMENT_CENTER, 36)
 	center_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	for l: Label in [score_label, time_label, combo_label, center_label]:
+	view_label = _make_label(Control.PRESET_BOTTOM_WIDE, HORIZONTAL_ALIGNMENT_LEFT, 22)
+	view_label.offset_top = -52.0
+	view_label.offset_bottom = -14.0
+	for l: Label in [score_label, time_label, combo_label, center_label, view_label]:
 		layer.add_child(l)
+
+
+# ---------------------------------------------------------------- 시점
+
+func _load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) == OK:
+		cam_view = clampi(int(cfg.get_value("camera", "view", 0)), 0, CAM_VIEWS.size() - 1)
+		cam_height = clampf(float(cfg.get_value("camera", "height", 0.0)), -3.0, 12.0)
+		cam_dist = clampf(float(cfg.get_value("camera", "dist", 0.0)), -5.0, 14.0)
+	var v: Array = CAM_VIEWS[cam_view]
+	cam_off = Vector3(float(v[3]), float(v[1]) + cam_height, float(v[2]) + cam_dist)
+	cam_look = Vector2(float(v[4]), float(v[5]))
+
+
+func _save_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("camera", "view", cam_view)
+	cfg.set_value("camera", "height", cam_height)
+	cfg.set_value("camera", "dist", cam_dist)
+	cfg.save(SETTINGS_PATH)
+
+
+func _exit_tree() -> void:
+	_save_settings()
+
+
+func _show_view_hint() -> void:
+	view_hint = 2.5
+	var v: Array = CAM_VIEWS[cam_view]
+	view_label.text = "시점: %s   (C 변경 · Q/E 높이 · 휠 거리 · R 초기화)" % str(v[0])
 
 
 func _spawn_house(pos: Vector3) -> void:
@@ -590,8 +644,22 @@ func _unhandled_input(event: InputEvent) -> void:
 				State.OVER:
 					quick_start = true
 					get_tree().reload_current_scene()
+		elif key == KEY_C:
+			cam_view = (cam_view + 1) % CAM_VIEWS.size()
+			_show_view_hint()
+		elif key == KEY_R:
+			cam_height = 0.0
+			cam_dist = 0.0
+			_show_view_hint()
 		elif key == KEY_ESCAPE:
 			get_tree().quit()
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			cam_dist = clampf(cam_dist - 1.0, -5.0, 14.0)
+			_show_view_hint()
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			cam_dist = clampf(cam_dist + 1.0, -5.0, 14.0)
+			_show_view_hint()
 
 
 func _drop_origin() -> Vector3:
@@ -821,8 +889,18 @@ func _process(delta: float) -> void:
 	# 카메라
 	shake = maxf(shake - delta, 0.0)
 	var jitter := Vector3(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0), 0.0) * shake * 0.5
-	cam.position = Vector3(sp.x * 0.85, sp.y + 3.5, sp.z + 11.5) + jitter
-	cam.look_at(Vector3(sp.x * 0.9, sp.y - 4.0, sp.z - 12.0), Vector3.UP)
+	var tilt := float(Input.is_physical_key_pressed(KEY_E)) - float(Input.is_physical_key_pressed(KEY_Q))
+	if tilt != 0.0:
+		cam_height = clampf(cam_height + tilt * 8.0 * delta, -3.0, 12.0)
+		_show_view_hint()
+	var view: Array = CAM_VIEWS[cam_view]
+	var k := minf(6.0 * delta, 1.0)
+	cam_off = cam_off.lerp(Vector3(float(view[3]), float(view[1]) + cam_height, float(view[2]) + cam_dist), k)
+	cam_look = cam_look.lerp(Vector2(float(view[4]), float(view[5])), k)
+	cam.position = Vector3(sp.x * 0.85 + cam_off.x, sp.y + cam_off.y, sp.z + cam_off.z) + jitter
+	cam.look_at(Vector3(sp.x * 0.9, sp.y + cam_look.x, sp.z + cam_look.y), Vector3.UP)
+	view_hint = maxf(view_hint - delta, 0.0)
+	view_label.visible = view_hint > 0.0
 
 	# HUD
 	var playing := state == State.PLAYING
