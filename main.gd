@@ -14,6 +14,30 @@ const DROP_COOLDOWN := 0.3
 const PRESENT_FWD := 0.55
 const MAX_COMBO := 10
 const BEST_PATH := "user://best.dat"
+const MODEL_DIR := "res://assets/models/"
+const AUDIO_DIR := "res://assets/audio/"
+const HOUSE_SCALE := 3.0
+# 오두막 부품: [모델, x, y, z, 회전(도)] - 칸 단위(1칸 = HOUSE_SCALE)
+const HOUSE_PARTS := [
+	["cabin-door-rotate", -0.5, 0.0, 0.0, 0.0], ["cabin-window-a", 0.5, 0.0, 0.0, 0.0],
+	["cabin-wall-wreath", -0.5, 0.0, 0.0, 180.0], ["cabin-window-b", 0.5, 0.0, 0.0, 180.0],
+	["cabin-window-c", 0.5, 0.0, 0.0, 90.0], ["cabin-window-c", -0.5, 0.0, 0.0, -90.0],
+	["cabin-corner", -0.5, 0.0, 0.0, 0.0], ["cabin-corner", 0.5, 0.0, 0.0, 90.0],
+	["cabin-corner", 0.5, 0.0, 0.0, 180.0], ["cabin-corner", -0.5, 0.0, 0.0, -90.0],
+	["cabin-wall-roof", 0.5, 1.0, 0.0, 0.0], ["cabin-wall-roof", -0.5, 1.0, 1.0, 180.0],
+	["cabin-wall-roof", -0.5, 1.0, 0.0, 180.0], ["cabin-wall-roof", 0.5, 1.0, -1.0, 0.0],
+	["cabin-roof-snow-chimney", 0.5, 1.0, 0.0, 0.0], ["cabin-roof-snow", -0.5, 1.0, 0.0, 180.0],
+	["cabin-roof-top", 0.0, 2.28, 0.0, 0.0],
+	["lights-colored", -0.5, 0.7, 0.68, 0.0], ["lights-colored", 0.5, 0.7, 0.87, 0.0],
+	["lights-red", -0.5, 0.7, -0.79, 180.0], ["lights-green", 0.5, 0.7, -0.87, 180.0],
+	["lantern", -1.3, 0.0, 0.9, 0.0],
+]
+const TREES := ["tree-snow-a", "tree-snow-b", "tree-snow-c", "tree-snow-a", "tree-decorated-snow"]
+const PRESENTS := ["present-a-cube", "present-a-round", "present-a-rectangle",
+	"present-b-cube", "present-b-round", "present-b-rectangle"]
+# 소품: [모델, 크기]
+const PROPS := [["snowman", 1.9], ["snowman-hat", 1.9], ["rocks-small", 1.6], ["rocks-medium", 1.5],
+	["snow-pile", 2.5], ["bench", 2.0], ["candy-cane-red", 3.0], ["rocks-large", 1.3]]
 
 static var quick_start: bool = false
 
@@ -42,6 +66,13 @@ var snow: CPUParticles3D
 var moon: MeshInstance3D
 var marker: MeshInstance3D
 var font: SystemFont
+var stars: MultiMeshInstance3D
+var has_models := false
+var scenes: Dictionary = {}
+var reindeer: Array[Node3D] = []
+var music: AudioStreamPlayer
+var sfx: Dictionary = {}
+var last_tick := 0
 
 var score_label: Label
 var time_label: Label
@@ -58,13 +89,20 @@ func _ready() -> void:
 		var f := FileAccess.open(BEST_PATH, FileAccess.READ)
 		if f:
 			best = f.get_32()
+	has_models = ResourceLoader.exists(MODEL_DIR + "cabin-corner.glb")
 	_build_world()
-	_build_sleigh()
+	_build_stars()
+	if has_models:
+		_build_sleigh()
+	else:
+		_build_sleigh_simple()
 	_build_hud()
+	_build_audio()
 	if quick_start:
 		quick_start = false
 		_start_game()
 	else:
+		_play_music("music_title.mp3")
 		center_label.text = "산타의 선물 배달\n\n굴뚝 위 초록 고리에 선물을 떨어뜨리세요!\n황금 집은 3배 점수 + 시간 3초\n\nA/D 좌우   W/S 고도   Space 선물\n\nSpace 를 눌러 시작"
 
 
@@ -123,6 +161,81 @@ func _ring(parent: Node3D, radius: float, pos: Vector3, mat: Material) -> MeshIn
 	return _add_mesh(parent, tm, pos, mat)
 
 
+func _model(parent: Node3D, model_name: String, pos: Vector3, rot_deg := 0.0, s := 1.0) -> Node3D:
+	if not scenes.has(model_name):
+		var path := MODEL_DIR + model_name + ".glb"
+		scenes[model_name] = load(path) if ResourceLoader.exists(path) else null
+	var packed: PackedScene = scenes[model_name] as PackedScene
+	var node: Node3D = null
+	if packed:
+		node = packed.instantiate() as Node3D
+	if node == null:
+		node = Node3D.new()
+	node.position = pos
+	node.rotation_degrees = Vector3(0.0, rot_deg, 0.0)
+	node.scale = Vector3(s, s, s)
+	parent.add_child(node)
+	return node
+
+
+func _build_audio() -> void:
+	music = AudioStreamPlayer.new()
+	music.volume_db = -9.0
+	add_child(music)
+	for n: String in ["deliver", "deliver_gold", "drop", "miss", "jingle", "start", "timeup", "tick"]:
+		var path := AUDIO_DIR + n + ".wav"
+		if ResourceLoader.exists(path):
+			var p := AudioStreamPlayer.new()
+			p.stream = load(path) as AudioStream
+			p.max_polyphony = 4
+			add_child(p)
+			sfx[n] = p
+
+
+func _sfx(sfx_name: String, pitch := 1.0) -> void:
+	if sfx.has(sfx_name):
+		var p: AudioStreamPlayer = sfx[sfx_name]
+		p.pitch_scale = pitch
+		p.play()
+
+
+func _play_music(file: String) -> void:
+	var path := AUDIO_DIR + file
+	if not ResourceLoader.exists(path):
+		return
+	var stream := load(path) as AudioStreamMP3
+	if stream:
+		stream.loop = true
+		music.stream = stream
+		music.play()
+
+
+func _build_stars() -> void:
+	var sm := SphereMesh.new()
+	sm.radius = 0.6
+	sm.height = 1.2
+	sm.radial_segments = 4
+	sm.rings = 2
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(1.0, 1.0, 0.9)
+	m.disable_fog = true
+	sm.material = m
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = sm
+	mm.instance_count = 240
+	for i in mm.instance_count:
+		var a := randf_range(-1.4, 1.4)
+		var e := randf_range(0.06, 0.9)
+		var d := Vector3(sin(a) * cos(e), sin(e), -cos(a) * cos(e)) * 330.0
+		var s := randf_range(0.5, 1.5)
+		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s, s)), d))
+	stars = MultiMeshInstance3D.new()
+	stars.multimesh = mm
+	add_child(stars)
+
+
 func _build_world() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
@@ -149,7 +262,9 @@ func _build_world() -> void:
 	pm.size = Vector2(500.0, 500.0)
 	ground = _add_mesh(self, pm, Vector3.ZERO, _mat(Color(0.92, 0.95, 1.0)))
 
-	moon = _sphere(self, 9.0, Vector3.ZERO, _mat(Color(1.0, 0.97, 0.8), 2.0))
+	var moon_mat := _mat(Color(1.0, 0.97, 0.8), 2.0)
+	moon_mat.disable_fog = true
+	moon = _sphere(self, 12.0, Vector3.ZERO, moon_mat)
 
 	var flake_mat := StandardMaterial3D.new()
 	flake_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -186,6 +301,39 @@ func _build_world() -> void:
 
 
 func _build_sleigh() -> void:
+	sleigh = Node3D.new()
+	sleigh.position = Vector3(0.0, 11.0, 0.0)
+	add_child(sleigh)
+	sleigh_model = Node3D.new()
+	sleigh.add_child(sleigh_model)
+
+	var red := _mat(Color(0.8, 0.08, 0.1))
+	var white := _mat(Color(1, 1, 1))
+	var gold := _mat(Color(1.0, 0.8, 0.2), 0.4)
+
+	# 썰매 (앞쪽이 -Z)
+	_model(sleigh_model, "sled-long", Vector3(0, -0.6, 0.6), 180.0, 3.2)
+	# 산타
+	_box(sleigh_model, Vector3(0.9, 0.9, 0.7), Vector3(0, 1.05, 0.3), red)
+	_box(sleigh_model, Vector3(0.95, 0.14, 0.75), Vector3(0, 0.95, 0.3), _mat(Color(0.1, 0.1, 0.1)))
+	_sphere(sleigh_model, 0.36, Vector3(0, 1.8, 0.3), _mat(Color(1.0, 0.8, 0.68)))
+	_sphere(sleigh_model, 0.3, Vector3(0, 1.62, 0.08), white)
+	_box(sleigh_model, Vector3(0.78, 0.16, 0.78), Vector3(0, 2.02, 0.3), white)
+	_cone(sleigh_model, 0.36, 0.7, Vector3(0, 2.42, 0.3), red)
+	_sphere(sleigh_model, 0.13, Vector3(0, 2.8, 0.3), white)
+	# 선물 자루
+	_sphere(sleigh_model, 0.8, Vector3(0, 1.25, 1.5), _mat(Color(0.2, 0.55, 0.25)))
+	_model(sleigh_model, "present-a-cube", Vector3(0.3, 1.75, 1.5), 20.0, 1.3)
+	_model(sleigh_model, "present-b-round", Vector3(-0.35, 1.7, 1.3), 0.0, 1.1)
+	# 순록 두 마리
+	for sx: float in [-0.75, 0.75]:
+		reindeer.append(_model(sleigh_model, "reindeer", Vector3(sx, -0.9, -3.4), 180.0, 1.7))
+		_box(sleigh_model, Vector3(0.05, 0.05, 2.4), Vector3(sx, 0.2, -1.9), gold)
+	# 루돌프 코
+	_sphere(reindeer[0], 0.06, Vector3(0, 0.69, 0.45), _mat(Color(1.0, 0.1, 0.1), 5.0))
+
+
+func _build_sleigh_simple() -> void:
 	sleigh = Node3D.new()
 	sleigh.position = Vector3(0.0, 11.0, 0.0)
 	add_child(sleigh)
@@ -254,6 +402,53 @@ func _build_hud() -> void:
 
 
 func _spawn_house(pos: Vector3) -> void:
+	if not has_models:
+		_spawn_house_simple(pos)
+		return
+	var gold := randf() < 0.15
+	var flip := randf() < 0.5
+	var sgn := -1.0 if flip else 1.0
+	var house := Node3D.new()
+	house.position = pos
+	add_child(house)
+
+	var kit := Node3D.new()
+	kit.scale = Vector3(HOUSE_SCALE, HOUSE_SCALE, HOUSE_SCALE)
+	if flip:
+		kit.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+	house.add_child(kit)
+	for part: Array in HOUSE_PARTS:
+		var part_name: String = part[0]
+		var part_rot: float = part[4]
+		_model(kit, part_name, Vector3(float(part[1]), float(part[2]), float(part[3])), part_rot)
+	# 가로등 불빛
+	_sphere(kit, 0.09, Vector3(-1.3, 1.42, 0.9), _mat(Color(1.0, 0.8, 0.4), 6.0))
+	var lamp := OmniLight3D.new()
+	lamp.light_color = Color(1.0, 0.72, 0.4)
+	lamp.light_energy = 2.5
+	lamp.omni_range = 10.0
+	lamp.position = Vector3(-3.6 * sgn, 4.0, 3.2 * sgn)
+	house.add_child(lamp)
+
+	var chim_local := Vector3(2.11 * sgn, 6.81, 0.0)
+	var radius := 1.25 if gold else 1.6
+	var ring_color := Color(1.0, 0.8, 0.1) if gold else Color(0.2, 1.0, 0.4)
+	var ring := _ring(house, radius, chim_local + Vector3(0, 0.4, 0), _mat(ring_color, 3.0))
+	if gold:
+		_sphere(ring, 0.35, Vector3(0, 1.5, 0), _mat(Color(1.0, 0.9, 0.3), 5.0))
+		_model(house, "tree-decorated-snow", Vector3(4.6 * sgn, 0.0, 2.6), randf() * 360.0, 2.4)
+
+	houses.append({
+		"node": house,
+		"ring": ring,
+		"chim": pos + chim_local,
+		"radius": radius,
+		"gold": gold,
+		"done": false,
+	})
+
+
+func _spawn_house_simple(pos: Vector3) -> void:
 	var gold := randf() < 0.15
 	var house := Node3D.new()
 	house.position = pos
@@ -300,6 +495,10 @@ func _spawn_house(pos: Vector3) -> void:
 
 
 func _spawn_tree(pos: Vector3) -> void:
+	if has_models:
+		var tree_name: String = TREES[randi() % TREES.size()]
+		scenery.append(_model(self, tree_name, pos, randf() * 360.0, randf_range(2.4, 4.0)))
+		return
 	var tree := Node3D.new()
 	tree.position = pos
 	var s := randf_range(0.8, 1.5)
@@ -315,17 +514,38 @@ func _spawn_tree(pos: Vector3) -> void:
 func _spawn_row(z: float) -> void:
 	var lanes := LANES.duplicate()
 	lanes.shuffle()
-	var count := 1 if randf() < 0.5 else 2
-	for i in count:
-		var lx: float = lanes[i]
+	# 집은 한 줄에 1~2채, 서로 겹치지 않게 두 칸 이상 띄운다
+	var used: Array[float] = []
+	var first: float = lanes[0]
+	used.append(first)
+	if randf() < 0.5:
+		for i in range(1, lanes.size()):
+			var second: float = lanes[i]
+			if absf(second - first) >= 12.0:
+				used.append(second)
+				break
+	for lx in used:
 		_spawn_house(Vector3(lx + randf_range(-0.8, 0.8), 0.0, z + randf_range(-2.0, 2.0)))
-	for i in range(count, lanes.size()):
-		if randf() < 0.4:
-			var tx: float = lanes[i]
+	for i in lanes.size():
+		var tx: float = lanes[i]
+		var is_free := true
+		for lx in used:
+			if absf(tx - lx) < 12.0:
+				is_free = false
+		if is_free and randf() < 0.5:
 			_spawn_tree(Vector3(tx + randf_range(-1.5, 1.5), 0.0, z + randf_range(-4.0, 4.0)))
 	for side: float in [-1.0, 1.0]:
 		for i in 2:
 			_spawn_tree(Vector3(side * randf_range(19.0, 34.0), 0.0, z + randf_range(-7.0, 7.0)))
+	# 집 줄 사이 빈 곳에 소품
+	if has_models:
+		for i in 2:
+			if randf() < 0.6:
+				var prop: Array = PROPS[randi() % PROPS.size()]
+				var prop_name: String = prop[0]
+				var prop_scale: float = prop[1]
+				scenery.append(_model(self, prop_name,
+					Vector3(randf_range(-16.0, 16.0), 0.0, z + randf_range(5.5, 7.5)), randf() * 360.0, prop_scale))
 
 
 # ---------------------------------------------------------------- 진행
@@ -337,11 +557,16 @@ func _start_game() -> void:
 	combo = 0
 	delivered = 0
 	t = 0.0
+	last_tick = 0
 	center_label.text = ""
+	_sfx("start")
+	_play_music("music_game.mp3")
 
 
 func _end_game() -> void:
 	state = State.OVER
+	_sfx("timeup")
+	_play_music("music_title.mp3")
 	var new_best := score > best
 	if new_best:
 		best = score
@@ -392,12 +617,17 @@ func _drop_present() -> void:
 	var node := Node3D.new()
 	node.position = _drop_origin()
 	add_child(node)
-	var colors := [Color(0.9, 0.1, 0.15), Color(0.1, 0.6, 0.9), Color(0.15, 0.75, 0.3), Color(0.8, 0.3, 0.9)]
-	var c: Color = colors[randi() % colors.size()]
-	var ribbon := _mat(Color(1.0, 0.85, 0.2), 0.6)
-	_box(node, Vector3(0.8, 0.8, 0.8), Vector3.ZERO, _mat(c, 0.3))
-	_box(node, Vector3(0.84, 0.84, 0.2), Vector3.ZERO, ribbon)
-	_box(node, Vector3(0.2, 0.84, 0.84), Vector3.ZERO, ribbon)
+	if has_models:
+		var present_name: String = PRESENTS[randi() % PRESENTS.size()]
+		_model(node, present_name, Vector3(0.0, -0.4, 0.0), 0.0, 1.7)
+	else:
+		var colors := [Color(0.9, 0.1, 0.15), Color(0.1, 0.6, 0.9), Color(0.15, 0.75, 0.3), Color(0.8, 0.3, 0.9)]
+		var c: Color = colors[randi() % colors.size()]
+		var ribbon := _mat(Color(1.0, 0.85, 0.2), 0.6)
+		_box(node, Vector3(0.8, 0.8, 0.8), Vector3.ZERO, _mat(c, 0.3))
+		_box(node, Vector3(0.84, 0.84, 0.2), Vector3.ZERO, ribbon)
+		_box(node, Vector3(0.2, 0.84, 0.84), Vector3.ZERO, ribbon)
+	_sfx("drop", randf_range(0.9, 1.15))
 	presents.append({"node": node, "vel": _drop_velocity(), "landed": false, "life": 3.0})
 
 
@@ -413,6 +643,9 @@ func _deliver(h: Dictionary) -> void:
 	if gold:
 		time_left += 3.0
 	shake = 0.35
+	_sfx("deliver_gold" if gold else "deliver", 1.0 + 0.04 * (combo - 1))
+	if combo >= 3:
+		_sfx("jingle", 1.0 + 0.03 * combo)
 	var chim: Vector3 = h["chim"]
 	_burst(chim, Color(1.0, 0.85, 0.2) if gold else Color(0.3, 1.0, 0.5))
 	_popup(chim + Vector3(0, 1.5, 0), ("+%d  +3초" if gold else "+%d") % pts, gold)
@@ -493,6 +726,7 @@ func _update_presents(delta: float) -> void:
 		elif pos.y <= 0.4:
 			node.position.y = 0.4
 			p["landed"] = true
+			_sfx("miss")
 			if state == State.PLAYING:
 				combo = 0
 
@@ -533,6 +767,10 @@ func _process(delta: float) -> void:
 	if state == State.PLAYING:
 		speed = lerpf(15.0, 27.0, clampf(t / GAME_TIME, 0.0, 1.0))
 		time_left -= delta
+		var sec := int(ceil(time_left))
+		if sec <= 10 and sec != last_tick and time_left > 0.0:
+			last_tick = sec
+			_sfx("tick")
 		if time_left <= 0.0:
 			time_left = 0.0
 			_end_game()
@@ -550,6 +788,8 @@ func _process(delta: float) -> void:
 	sleigh.rotation.z = lerpf(sleigh.rotation.z, -vx * 0.03, 8.0 * delta)
 	sleigh.rotation.x = lerpf(sleigh.rotation.x, iy * 0.15, 6.0 * delta)
 	sleigh_model.position.y = sin(t * 3.0) * 0.15
+	for i in reindeer.size():
+		reindeer[i].position.y = -0.9 + absf(sin(t * 7.0 + i * 1.4)) * 0.22
 
 	# 마을 생성 / 정리
 	while spawn_z > sp.z - 150.0:
@@ -576,11 +816,12 @@ func _process(delta: float) -> void:
 	ground.position = Vector3(0.0, 0.0, sp.z - 100.0)
 	snow.position = Vector3(sp.x, 22.0, sp.z - 45.0)
 	moon.position = Vector3(-90.0, 75.0, sp.z - 300.0)
+	stars.position = Vector3(0.0, 0.0, sp.z)
 
 	# 카메라
 	shake = maxf(shake - delta, 0.0)
 	var jitter := Vector3(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0), 0.0) * shake * 0.5
-	cam.position = Vector3(sp.x * 0.85, sp.y + 2.5, sp.z + 11.0) + jitter
+	cam.position = Vector3(sp.x * 0.85, sp.y + 3.5, sp.z + 11.5) + jitter
 	cam.look_at(Vector3(sp.x * 0.9, sp.y - 4.0, sp.z - 12.0), Vector3.UP)
 
 	# HUD
