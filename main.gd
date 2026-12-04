@@ -322,9 +322,9 @@ func _build_sleigh() -> void:
 	_cone(sleigh_model, 0.36, 0.7, Vector3(0, 2.42, 0.3), red)
 	_sphere(sleigh_model, 0.13, Vector3(0, 2.8, 0.3), white)
 	# 선물 자루
-	_sphere(sleigh_model, 0.8, Vector3(0, 1.25, 1.5), _mat(Color(0.2, 0.55, 0.25)))
-	_model(sleigh_model, "present-a-cube", Vector3(0.3, 1.75, 1.5), 20.0, 1.3)
-	_model(sleigh_model, "present-b-round", Vector3(-0.35, 1.7, 1.3), 0.0, 1.1)
+	_sphere(sleigh_model, 0.62, Vector3(0, 1.05, 1.5), _mat(Color(0.2, 0.55, 0.25)))
+	_model(sleigh_model, "present-a-cube", Vector3(0.25, 1.4, 1.5), 20.0, 1.3)
+	_model(sleigh_model, "present-b-round", Vector3(-0.3, 1.35, 1.3), 0.0, 1.1)
 	# 순록 두 마리
 	for sx: float in [-0.75, 0.75]:
 		reindeer.append(_model(sleigh_model, "reindeer", Vector3(sx, -0.9, -3.4), 180.0, 1.7))
