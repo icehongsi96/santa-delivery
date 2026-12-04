@@ -39,6 +39,9 @@ const PRESENTS := ["present-a-cube", "present-a-round", "present-a-rectangle",
 const PROPS := [["snowman", 1.9], ["snowman-hat", 1.9], ["rocks-small", 1.6], ["rocks-medium", 1.5],
 	["snow-pile", 2.5], ["bench", 2.0], ["candy-cane-red", 3.0], ["rocks-large", 1.3]]
 
+const SANTA_Y := 0.6
+const SANTA_ROT := 180.0
+const SANTA_SCALE := 0.65
 const SETTINGS_PATH := "user://settings.cfg"
 # 시점: [이름, 카메라 높이, 뒤쪽 거리, 옆 거리, 바라보는 높이, 바라보는 앞쪽 거리]
 const CAM_VIEWS := [
@@ -81,6 +84,7 @@ var stars: MultiMeshInstance3D
 var has_models := false
 var scenes: Dictionary = {}
 var reindeer: Array[Node3D] = []
+var santa_anim: AnimationPlayer
 var music: AudioStreamPlayer
 var sfx: Dictionary = {}
 var last_tick := 0
@@ -196,6 +200,24 @@ func _model(parent: Node3D, model_name: String, pos: Vector3, rot_deg := 0.0, s 
 	node.scale = Vector3(s, s, s)
 	parent.add_child(node)
 	return node
+
+
+func _santa_play(anim: String, then_idle := false) -> void:
+	if santa_anim == null:
+		return
+	var full := "Armature|" + anim
+	if not santa_anim.has_animation(full):
+		return
+	if not then_idle:
+		santa_anim.get_animation(full).loop_mode = Animation.LOOP_LINEAR
+	santa_anim.play(full, 0.15)
+	if then_idle:
+		santa_anim.queue("Armature|Idle")
+
+
+func _show_only(model: Node3D, mesh_name: String) -> void:
+	for m in model.find_children("*", "MeshInstance3D", true, false):
+		(m as MeshInstance3D).visible = m.name == mesh_name
 
 
 func _build_audio() -> void:
@@ -333,18 +355,32 @@ func _build_sleigh() -> void:
 
 	# 썰매 (앞쪽이 -Z)
 	_model(sleigh_model, "sled-long", Vector3(0, -0.6, 0.6), 180.0, 3.2)
-	# 산타
-	_box(sleigh_model, Vector3(0.9, 0.9, 0.7), Vector3(0, 1.05, 0.3), red)
-	_box(sleigh_model, Vector3(0.95, 0.14, 0.75), Vector3(0, 0.95, 0.3), _mat(Color(0.1, 0.1, 0.1)))
-	_sphere(sleigh_model, 0.36, Vector3(0, 1.8, 0.3), _mat(Color(1.0, 0.8, 0.68)))
-	_sphere(sleigh_model, 0.3, Vector3(0, 1.62, 0.08), white)
-	_box(sleigh_model, Vector3(0.78, 0.16, 0.78), Vector3(0, 2.02, 0.3), white)
-	_cone(sleigh_model, 0.36, 0.7, Vector3(0, 2.42, 0.3), red)
-	_sphere(sleigh_model, 0.13, Vector3(0, 2.8, 0.3), white)
-	# 선물 자루
-	_sphere(sleigh_model, 0.62, Vector3(0, 1.05, 1.5), _mat(Color(0.2, 0.55, 0.25)))
-	_model(sleigh_model, "present-a-cube", Vector3(0.25, 1.4, 1.5), 20.0, 1.3)
-	_model(sleigh_model, "present-b-round", Vector3(-0.3, 1.35, 1.3), 0.0, 1.1)
+	if ResourceLoader.exists(MODEL_DIR + "santa.glb"):
+		# 산타 (MiniPoly 모델: 산타와 자루가 한 파일에 들어 있어 따로 보이게 한다)
+		if ResourceLoader.exists(MODEL_DIR + "santa-claus.glb"):
+			# 뼈대와 동작이 있는 산타 (J-Toastie)
+			var santa := _model(sleigh_model, "santa-claus", Vector3(0, SANTA_Y, 0.2), SANTA_ROT, SANTA_SCALE)
+			santa_anim = santa.find_child("AnimationPlayer", true, false) as AnimationPlayer
+			_santa_play("Idle")
+		else:
+			var santa := _model(sleigh_model, "santa", Vector3(0, SANTA_Y, 0.2), SANTA_ROT, 1.1)
+			_show_only(santa, "Santa")
+		# 선물 자루
+		var bag := _model(sleigh_model, "santa", Vector3(1.17, SANTA_Y, 1.55), 0.0, 1.3)
+		_show_only(bag, "Bag")
+	else:
+		# 산타
+		_box(sleigh_model, Vector3(0.9, 0.9, 0.7), Vector3(0, 1.05, 0.3), red)
+		_box(sleigh_model, Vector3(0.95, 0.14, 0.75), Vector3(0, 0.95, 0.3), _mat(Color(0.1, 0.1, 0.1)))
+		_sphere(sleigh_model, 0.36, Vector3(0, 1.8, 0.3), _mat(Color(1.0, 0.8, 0.68)))
+		_sphere(sleigh_model, 0.3, Vector3(0, 1.62, 0.08), white)
+		_box(sleigh_model, Vector3(0.78, 0.16, 0.78), Vector3(0, 2.02, 0.3), white)
+		_cone(sleigh_model, 0.36, 0.7, Vector3(0, 2.42, 0.3), red)
+		_sphere(sleigh_model, 0.13, Vector3(0, 2.8, 0.3), white)
+		# 선물 자루
+		_sphere(sleigh_model, 0.62, Vector3(0, 1.05, 1.5), _mat(Color(0.2, 0.55, 0.25)))
+		_model(sleigh_model, "present-a-cube", Vector3(0.25, 1.4, 1.5), 20.0, 1.3)
+		_model(sleigh_model, "present-b-round", Vector3(-0.3, 1.35, 1.3), 0.0, 1.1)
 	# 순록 두 마리
 	for sx: float in [-0.75, 0.75]:
 		reindeer.append(_model(sleigh_model, "reindeer", Vector3(sx, -0.9, -3.4), 180.0, 1.7))
@@ -711,6 +747,7 @@ func _deliver(h: Dictionary) -> void:
 	if gold:
 		time_left += 3.0
 	shake = 0.35
+	_santa_play("Jump", true)
 	_sfx("deliver_gold" if gold else "deliver", 1.0 + 0.04 * (combo - 1))
 	if combo >= 3:
 		_sfx("jingle", 1.0 + 0.03 * combo)
