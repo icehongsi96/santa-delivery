@@ -1,0 +1,595 @@
+extends Node3D
+## 산타의 선물 배달 - Godot 4.x
+## 씬 전체를 코드로 생성한다. 조작: A/D(←/→) 좌우, W/S(↑/↓) 고도, Space 선물 투하.
+
+enum State { TITLE, PLAYING, OVER }
+
+const GRAVITY := 22.0
+const GAME_TIME := 75.0
+const LANES := [-12.0, -6.0, 0.0, 6.0, 12.0]
+const X_LIMIT := 15.0
+const Y_MIN := 9.0
+const Y_MAX := 14.0
+const DROP_COOLDOWN := 0.3
+const PRESENT_FWD := 0.55
+const MAX_COMBO := 10
+const BEST_PATH := "user://best.dat"
+
+static var quick_start: bool = false
+
+var state: State = State.TITLE
+var t := 0.0
+var speed := 15.0
+var vx := 0.0
+var time_left := GAME_TIME
+var score := 0
+var best := 0
+var combo := 0
+var delivered := 0
+var cooldown := 0.0
+var shake := 0.0
+var spawn_z := -40.0
+
+var houses: Array[Dictionary] = []
+var presents: Array[Dictionary] = []
+var scenery: Array[Node3D] = []
+
+var sleigh: Node3D
+var sleigh_model: Node3D
+var cam: Camera3D
+var ground: MeshInstance3D
+var snow: CPUParticles3D
+var moon: MeshInstance3D
+var marker: MeshInstance3D
+var font: SystemFont
+
+var score_label: Label
+var time_label: Label
+var combo_label: Label
+var center_label: Label
+
+
+func _ready() -> void:
+	randomize()
+	font = SystemFont.new()
+	font.font_names = PackedStringArray([
+		"Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic", "sans-serif"])
+	if FileAccess.file_exists(BEST_PATH):
+		var f := FileAccess.open(BEST_PATH, FileAccess.READ)
+		if f:
+			best = f.get_32()
+	_build_world()
+	_build_sleigh()
+	_build_hud()
+	if quick_start:
+		quick_start = false
+		_start_game()
+	else:
+		center_label.text = "산타의 선물 배달\n\n굴뚝 위 초록 고리에 선물을 떨어뜨리세요!\n황금 집은 3배 점수 + 시간 3초\n\nA/D 좌우   W/S 고도   Space 선물\n\nSpace 를 눌러 시작"
+
+
+# ---------------------------------------------------------------- 만들기
+
+func _mat(color: Color, emission := 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = 0.9
+	if emission > 0.0:
+		m.emission_enabled = true
+		m.emission = color
+		m.emission_energy_multiplier = emission
+	return m
+
+
+func _add_mesh(parent: Node3D, mesh: Mesh, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = pos
+	parent.add_child(mi)
+	return mi
+
+
+func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var bm := BoxMesh.new()
+	bm.size = size
+	return _add_mesh(parent, bm, pos, mat)
+
+
+func _cone(parent: Node3D, radius: float, height: float, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.0
+	cm.bottom_radius = radius
+	cm.height = height
+	cm.radial_segments = 8
+	return _add_mesh(parent, cm, pos, mat)
+
+
+func _sphere(parent: Node3D, radius: float, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var sm := SphereMesh.new()
+	sm.radius = radius
+	sm.height = radius * 2.0
+	sm.radial_segments = 12
+	sm.rings = 6
+	return _add_mesh(parent, sm, pos, mat)
+
+
+func _ring(parent: Node3D, radius: float, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var tm := TorusMesh.new()
+	tm.inner_radius = radius - 0.12
+	tm.outer_radius = radius + 0.12
+	tm.rings = 24
+	tm.ring_segments = 8
+	return _add_mesh(parent, tm, pos, mat)
+
+
+func _build_world() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.04, 0.06, 0.15)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.5, 0.55, 0.8)
+	env.ambient_light_energy = 0.7
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.08, 0.1, 0.22)
+	env.fog_density = 0.012
+	env.glow_enabled = true
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50.0, 30.0, 0.0)
+	sun.light_color = Color(0.75, 0.82, 1.0)
+	sun.light_energy = 1.0
+	sun.shadow_enabled = true
+	add_child(sun)
+
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(500.0, 500.0)
+	ground = _add_mesh(self, pm, Vector3.ZERO, _mat(Color(0.92, 0.95, 1.0)))
+
+	moon = _sphere(self, 9.0, Vector3.ZERO, _mat(Color(1.0, 0.97, 0.8), 2.0))
+
+	var flake_mat := StandardMaterial3D.new()
+	flake_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	flake_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	flake_mat.albedo_color = Color(1, 1, 1)
+	var flake := QuadMesh.new()
+	flake.size = Vector2(0.14, 0.14)
+	flake.material = flake_mat
+	snow = CPUParticles3D.new()
+	snow.mesh = flake
+	snow.amount = 1400
+	snow.lifetime = 5.0
+	snow.preprocess = 5.0
+	snow.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	snow.emission_box_extents = Vector3(35.0, 1.0, 70.0)
+	snow.direction = Vector3(0.2, -1.0, 0.0)
+	snow.spread = 10.0
+	snow.gravity = Vector3.ZERO
+	snow.initial_velocity_min = 3.0
+	snow.initial_velocity_max = 5.0
+	add_child(snow)
+
+	var marker_mat := StandardMaterial3D.new()
+	marker_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	marker_mat.albedo_color = Color(1.0, 0.9, 0.2)
+	marker_mat.no_depth_test = true
+	marker = _ring(self, 0.7, Vector3.ZERO, marker_mat)
+
+	cam = Camera3D.new()
+	cam.fov = 70.0
+	cam.far = 400.0
+	add_child(cam)
+	cam.make_current()
+
+
+func _build_sleigh() -> void:
+	sleigh = Node3D.new()
+	sleigh.position = Vector3(0.0, 11.0, 0.0)
+	add_child(sleigh)
+	sleigh_model = Node3D.new()
+	sleigh.add_child(sleigh_model)
+
+	var red := _mat(Color(0.8, 0.08, 0.1))
+	var gold := _mat(Color(1.0, 0.8, 0.2), 0.4)
+	var brown := _mat(Color(0.45, 0.28, 0.14))
+	var white := _mat(Color(1, 1, 1))
+	var skin := _mat(Color(1.0, 0.8, 0.68))
+
+	# 썰매 (앞쪽이 -Z)
+	_box(sleigh_model, Vector3(1.8, 0.7, 3.0), Vector3(0, 0, 0.6), red)
+	_box(sleigh_model, Vector3(1.8, 1.0, 0.3), Vector3(0, 0.6, 2.0), red)
+	_box(sleigh_model, Vector3(1.9, 0.12, 0.3), Vector3(0, 0.4, -0.9), gold)
+	_box(sleigh_model, Vector3(0.14, 0.14, 3.8), Vector3(-0.8, -0.6, 0.5), gold)
+	_box(sleigh_model, Vector3(0.14, 0.14, 3.8), Vector3(0.8, -0.6, 0.5), gold)
+	# 선물 자루
+	_sphere(sleigh_model, 0.75, Vector3(0, 0.75, 1.3), _mat(Color(0.2, 0.55, 0.25)))
+	# 산타
+	_box(sleigh_model, Vector3(0.9, 0.9, 0.7), Vector3(0, 0.75, 0.1), red)
+	_sphere(sleigh_model, 0.36, Vector3(0, 1.5, 0.1), skin)
+	_sphere(sleigh_model, 0.3, Vector3(0, 1.32, -0.12), white)
+	_cone(sleigh_model, 0.36, 0.7, Vector3(0, 2.05, 0.1), red)
+	_sphere(sleigh_model, 0.13, Vector3(0, 2.42, 0.1), white)
+	# 순록 두 마리
+	for sx: float in [-0.6, 0.6]:
+		_box(sleigh_model, Vector3(0.5, 0.6, 1.4), Vector3(sx, -0.1, -3.2), brown)
+		_box(sleigh_model, Vector3(0.4, 0.45, 0.6), Vector3(sx, 0.5, -4.0), brown)
+		_box(sleigh_model, Vector3(0.06, 0.5, 0.06), Vector3(sx - 0.15, 0.95, -3.9), gold)
+		_box(sleigh_model, Vector3(0.06, 0.5, 0.06), Vector3(sx + 0.15, 0.95, -3.9), gold)
+		for lz: float in [-3.7, -2.7]:
+			_box(sleigh_model, Vector3(0.14, 0.6, 0.14), Vector3(sx, -0.65, lz), brown)
+		_box(sleigh_model, Vector3(0.04, 0.04, 2.2), Vector3(sx, 0.1, -1.6), gold)
+	# 루돌프 코
+	_sphere(sleigh_model, 0.13, Vector3(-0.6, 0.5, -4.35), _mat(Color(1.0, 0.1, 0.1), 4.0))
+	_sphere(sleigh_model, 0.1, Vector3(0.6, 0.5, -4.35), _mat(Color(0.1, 0.1, 0.1)))
+
+
+func _make_label(preset: Control.LayoutPreset, align: HorizontalAlignment, size: int) -> Label:
+	var l := Label.new()
+	l.set_anchors_and_offsets_preset(preset)
+	l.offset_left = 28.0
+	l.offset_right = -28.0
+	l.offset_top = 16.0
+	l.horizontal_alignment = align
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.add_theme_font_override("font", font)
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	l.add_theme_constant_override("outline_size", 10)
+	return l
+
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	score_label = _make_label(Control.PRESET_TOP_WIDE, HORIZONTAL_ALIGNMENT_LEFT, 34)
+	time_label = _make_label(Control.PRESET_TOP_WIDE, HORIZONTAL_ALIGNMENT_CENTER, 48)
+	combo_label = _make_label(Control.PRESET_TOP_WIDE, HORIZONTAL_ALIGNMENT_RIGHT, 34)
+	center_label = _make_label(Control.PRESET_FULL_RECT, HORIZONTAL_ALIGNMENT_CENTER, 36)
+	center_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	for l: Label in [score_label, time_label, combo_label, center_label]:
+		layer.add_child(l)
+
+
+func _spawn_house(pos: Vector3) -> void:
+	var gold := randf() < 0.15
+	var house := Node3D.new()
+	house.position = pos
+	add_child(house)
+
+	var h := randf_range(3.0, 4.2)
+	var w := 5.0
+	var body_colors := [Color(0.75, 0.35, 0.3), Color(0.85, 0.75, 0.55), Color(0.4, 0.55, 0.7),
+		Color(0.55, 0.7, 0.5), Color(0.8, 0.6, 0.4)]
+	var body_color: Color = body_colors[randi() % body_colors.size()]
+	if gold:
+		body_color = Color(0.95, 0.75, 0.2)
+	_box(house, Vector3(w, h, w), Vector3(0, h * 0.5, 0), _mat(body_color))
+
+	var roof := PrismMesh.new()
+	roof.size = Vector3(w + 0.8, 2.2, w + 0.8)
+	_add_mesh(house, roof, Vector3(0, h + 1.1, 0), _mat(Color(0.96, 0.97, 1.0)))
+
+	var light := _mat(Color(1.0, 0.85, 0.4), 2.5)
+	var front := w * 0.5 + 0.03
+	_box(house, Vector3(0.9, 0.9, 0.06), Vector3(-1.4, h * 0.6, front), light)
+	_box(house, Vector3(0.9, 0.9, 0.06), Vector3(1.4, h * 0.6, front), light)
+	_box(house, Vector3(0.9, 1.8, 0.06), Vector3(0, 0.9, front), _mat(Color(0.35, 0.2, 0.1)))
+
+	var ox := 1.3 if randf() < 0.5 else -1.3
+	var top_y := h + 2.9
+	_box(house, Vector3(1.4, 2.6, 1.4), Vector3(ox, top_y - 1.3, 0), _mat(Color(0.5, 0.22, 0.18)))
+	_box(house, Vector3(1.0, 0.06, 1.0), Vector3(ox, top_y + 0.01, 0), _mat(Color(0.05, 0.05, 0.05)))
+
+	var radius := 1.25 if gold else 1.6
+	var ring_color := Color(1.0, 0.8, 0.1) if gold else Color(0.2, 1.0, 0.4)
+	var ring := _ring(house, radius, Vector3(ox, top_y + 0.4, 0), _mat(ring_color, 3.0))
+	if gold:
+		_sphere(ring, 0.3, Vector3(0, 1.4, 0), _mat(Color(1.0, 0.9, 0.3), 4.0))
+
+	houses.append({
+		"node": house,
+		"ring": ring,
+		"chim": pos + Vector3(ox, top_y, 0),
+		"radius": radius,
+		"gold": gold,
+		"done": false,
+	})
+
+
+func _spawn_tree(pos: Vector3) -> void:
+	var tree := Node3D.new()
+	tree.position = pos
+	var s := randf_range(0.8, 1.5)
+	tree.scale = Vector3(s, s, s)
+	add_child(tree)
+	_box(tree, Vector3(0.4, 1.0, 0.4), Vector3(0, 0.5, 0), _mat(Color(0.35, 0.22, 0.12)))
+	_cone(tree, 1.5, 2.2, Vector3(0, 2.0, 0), _mat(Color(0.1, 0.4, 0.2)))
+	_cone(tree, 1.1, 1.8, Vector3(0, 3.2, 0), _mat(Color(0.12, 0.45, 0.22)))
+	_cone(tree, 0.7, 1.2, Vector3(0, 4.2, 0), _mat(Color(0.95, 0.97, 1.0)))
+	scenery.append(tree)
+
+
+func _spawn_row(z: float) -> void:
+	var lanes := LANES.duplicate()
+	lanes.shuffle()
+	var count := 1 if randf() < 0.5 else 2
+	for i in count:
+		var lx: float = lanes[i]
+		_spawn_house(Vector3(lx + randf_range(-0.8, 0.8), 0.0, z + randf_range(-2.0, 2.0)))
+	for i in range(count, lanes.size()):
+		if randf() < 0.4:
+			var tx: float = lanes[i]
+			_spawn_tree(Vector3(tx + randf_range(-1.5, 1.5), 0.0, z + randf_range(-4.0, 4.0)))
+	for side: float in [-1.0, 1.0]:
+		for i in 2:
+			_spawn_tree(Vector3(side * randf_range(19.0, 34.0), 0.0, z + randf_range(-7.0, 7.0)))
+
+
+# ---------------------------------------------------------------- 진행
+
+func _start_game() -> void:
+	state = State.PLAYING
+	time_left = GAME_TIME
+	score = 0
+	combo = 0
+	delivered = 0
+	t = 0.0
+	center_label.text = ""
+
+
+func _end_game() -> void:
+	state = State.OVER
+	var new_best := score > best
+	if new_best:
+		best = score
+		var f := FileAccess.open(BEST_PATH, FileAccess.WRITE)
+		if f:
+			f.store_32(best)
+	center_label.text = "배달 끝! 메리 크리스마스!\n\n점수 %d\n배달 %d곳\n최고 기록 %d%s\n\nSpace 를 눌러 다시 시작" % [
+		score, delivered, best, "  (신기록!)" if new_best else ""]
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key: Key = event.physical_keycode
+		if key == KEY_SPACE or key == KEY_ENTER:
+			match state:
+				State.TITLE:
+					_start_game()
+				State.PLAYING:
+					if key == KEY_SPACE:
+						_drop_present()
+				State.OVER:
+					quick_start = true
+					get_tree().reload_current_scene()
+		elif key == KEY_ESCAPE:
+			get_tree().quit()
+
+
+func _drop_origin() -> Vector3:
+	return sleigh.position + Vector3(0.0, -0.9, 0.0)
+
+
+func _drop_velocity() -> Vector3:
+	return Vector3(vx * 0.5, 0.0, -speed * PRESENT_FWD)
+
+
+func _predict(target_y: float) -> Vector3:
+	var o := _drop_origin()
+	var v := _drop_velocity()
+	var fall := maxf(o.y - target_y, 0.1)
+	var tt := sqrt(2.0 * fall / GRAVITY)
+	return Vector3(o.x + v.x * tt, target_y, o.z + v.z * tt)
+
+
+func _drop_present() -> void:
+	if cooldown > 0.0:
+		return
+	cooldown = DROP_COOLDOWN
+	var node := Node3D.new()
+	node.position = _drop_origin()
+	add_child(node)
+	var colors := [Color(0.9, 0.1, 0.15), Color(0.1, 0.6, 0.9), Color(0.15, 0.75, 0.3), Color(0.8, 0.3, 0.9)]
+	var c: Color = colors[randi() % colors.size()]
+	var ribbon := _mat(Color(1.0, 0.85, 0.2), 0.6)
+	_box(node, Vector3(0.8, 0.8, 0.8), Vector3.ZERO, _mat(c, 0.3))
+	_box(node, Vector3(0.84, 0.84, 0.2), Vector3.ZERO, ribbon)
+	_box(node, Vector3(0.2, 0.84, 0.84), Vector3.ZERO, ribbon)
+	presents.append({"node": node, "vel": _drop_velocity(), "landed": false, "life": 3.0})
+
+
+func _deliver(h: Dictionary) -> void:
+	h["done"] = true
+	var ring: MeshInstance3D = h["ring"]
+	ring.visible = false
+	var gold: bool = h["gold"]
+	combo = mini(combo + 1, MAX_COMBO)
+	var pts := (300 if gold else 100) * combo
+	score += pts
+	delivered += 1
+	if gold:
+		time_left += 3.0
+	shake = 0.35
+	var chim: Vector3 = h["chim"]
+	_burst(chim, Color(1.0, 0.85, 0.2) if gold else Color(0.3, 1.0, 0.5))
+	_popup(chim + Vector3(0, 1.5, 0), ("+%d  +3초" if gold else "+%d") % pts, gold)
+
+
+func _burst(pos: Vector3, color: Color) -> void:
+	var bit := BoxMesh.new()
+	bit.size = Vector3(0.18, 0.18, 0.18)
+	bit.material = _mat(color, 4.0)
+	var p := CPUParticles3D.new()
+	p.mesh = bit
+	p.amount = 40
+	p.lifetime = 0.9
+	p.one_shot = true
+	p.explosiveness = 1.0
+	p.direction = Vector3.UP
+	p.spread = 55.0
+	p.initial_velocity_min = 4.0
+	p.initial_velocity_max = 10.0
+	p.gravity = Vector3(0.0, -14.0, 0.0)
+	p.position = pos
+	add_child(p)
+	p.emitting = true
+	get_tree().create_timer(2.0).timeout.connect(p.queue_free)
+
+
+func _popup(pos: Vector3, text: String, gold: bool) -> void:
+	var l := Label3D.new()
+	l.text = text
+	l.font = font
+	l.font_size = 96
+	l.outline_size = 24
+	l.pixel_size = 0.02
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	l.modulate = Color(1.0, 0.85, 0.2) if gold else Color(1, 1, 1)
+	l.position = pos
+	add_child(l)
+	var tw := create_tween()
+	tw.tween_property(l, "position:y", pos.y + 4.0, 0.9)
+	tw.tween_callback(l.queue_free)
+
+
+func _update_presents(delta: float) -> void:
+	for i in range(presents.size() - 1, -1, -1):
+		var p: Dictionary = presents[i]
+		var node: Node3D = p["node"]
+		if p["landed"]:
+			var life: float = p["life"]
+			life -= delta
+			p["life"] = life
+			if life <= 0.0:
+				node.queue_free()
+				presents.remove_at(i)
+			continue
+		var vel: Vector3 = p["vel"]
+		vel.y -= GRAVITY * delta
+		p["vel"] = vel
+		var prev := node.position
+		node.position += vel * delta
+		node.rotate_y(delta * 4.0)
+		node.rotate_x(delta * 3.0)
+		var pos := node.position
+		var hit := false
+		for h in houses:
+			if h["done"]:
+				continue
+			var chim: Vector3 = h["chim"]
+			if prev.y >= chim.y and pos.y < chim.y:
+				var radius: float = h["radius"]
+				if Vector2(pos.x - chim.x, pos.z - chim.z).length() <= radius:
+					_deliver(h)
+					hit = true
+					break
+		if hit:
+			node.queue_free()
+			presents.remove_at(i)
+		elif pos.y <= 0.4:
+			node.position.y = 0.4
+			p["landed"] = true
+			if state == State.PLAYING:
+				combo = 0
+
+
+func _update_marker() -> void:
+	marker.visible = state == State.PLAYING
+	if not marker.visible:
+		return
+	# 가장 가까운 굴뚝 높이에 맞춰 착지점을 보여 준다
+	var guess := _predict(6.5)
+	var best_d := 6.0
+	var target_y := 6.5
+	for h in houses:
+		if h["done"]:
+			continue
+		var chim: Vector3 = h["chim"]
+		var d := Vector2(guess.x - chim.x, guess.z - chim.z).length()
+		if d < best_d:
+			best_d = d
+			target_y = chim.y
+	marker.position = _predict(target_y) + Vector3(0.0, 0.45, 0.0)
+	var s := 1.0 + 0.12 * sin(t * 10.0)
+	marker.scale = Vector3(s, s, s)
+
+
+func _process(delta: float) -> void:
+	t += delta
+	cooldown = maxf(cooldown - delta, 0.0)
+
+	var ix := 0.0
+	var iy := 0.0
+	if state != State.OVER:
+		ix = float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) \
+			- float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
+		iy = float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)) \
+			- float(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN))
+
+	if state == State.PLAYING:
+		speed = lerpf(15.0, 27.0, clampf(t / GAME_TIME, 0.0, 1.0))
+		time_left -= delta
+		if time_left <= 0.0:
+			time_left = 0.0
+			_end_game()
+	elif state == State.OVER:
+		speed = lerpf(speed, 8.0, 2.0 * delta)
+	else:
+		speed = 12.0
+
+	vx = lerpf(vx, ix * 13.0, 7.0 * delta)
+	var sp := sleigh.position
+	sp.x = clampf(sp.x + vx * delta, -X_LIMIT, X_LIMIT)
+	sp.y = clampf(sp.y + iy * 6.0 * delta, Y_MIN, Y_MAX)
+	sp.z -= speed * delta
+	sleigh.position = sp
+	sleigh.rotation.z = lerpf(sleigh.rotation.z, -vx * 0.03, 8.0 * delta)
+	sleigh.rotation.x = lerpf(sleigh.rotation.x, iy * 0.15, 6.0 * delta)
+	sleigh_model.position.y = sin(t * 3.0) * 0.15
+
+	# 마을 생성 / 정리
+	while spawn_z > sp.z - 150.0:
+		_spawn_row(spawn_z)
+		spawn_z -= randf_range(12.0, 18.0)
+	for i in range(houses.size() - 1, -1, -1):
+		var h: Dictionary = houses[i]
+		var hn: Node3D = h["node"]
+		if hn.position.z > sp.z + 25.0:
+			hn.queue_free()
+			houses.remove_at(i)
+		elif not h["done"]:
+			var ring: MeshInstance3D = h["ring"]
+			var rs := 1.0 + 0.08 * sin(t * 5.0 + hn.position.z)
+			ring.scale = Vector3(rs, 1.0, rs)
+	for i in range(scenery.size() - 1, -1, -1):
+		if scenery[i].position.z > sp.z + 25.0:
+			scenery[i].queue_free()
+			scenery.remove_at(i)
+
+	_update_presents(delta)
+	_update_marker()
+
+	ground.position = Vector3(0.0, 0.0, sp.z - 100.0)
+	snow.position = Vector3(sp.x, 22.0, sp.z - 45.0)
+	moon.position = Vector3(-90.0, 75.0, sp.z - 300.0)
+
+	# 카메라
+	shake = maxf(shake - delta, 0.0)
+	var jitter := Vector3(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0), 0.0) * shake * 0.5
+	cam.position = Vector3(sp.x * 0.85, sp.y + 2.5, sp.z + 11.0) + jitter
+	cam.look_at(Vector3(sp.x * 0.9, sp.y - 4.0, sp.z - 12.0), Vector3.UP)
+
+	# HUD
+	var playing := state == State.PLAYING
+	score_label.visible = playing
+	time_label.visible = playing
+	combo_label.visible = playing
+	if playing:
+		score_label.text = "점수 %d" % score
+		time_label.text = "%d" % int(ceil(time_left))
+		time_label.modulate = Color(1.0, 0.35, 0.3) if time_left <= 10.0 else Color(1, 1, 1)
+		combo_label.text = ("콤보 x%d" % combo) if combo > 1 else ""
