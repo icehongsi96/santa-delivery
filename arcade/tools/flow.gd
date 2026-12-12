@@ -18,7 +18,7 @@ func _initialize() -> void:
 		[60, "shot", "f1_menu"],
 		[70, "key", KEY_ENTER],      # 게임 1 제목 화면
 		[130, "shot", "f2_title"],
-		[140, "key", KEY_SPACE],     # 판 시작
+		[140, "key", KEY_ENTER],     # 판 시작(1번 게임은 대기 마을의 출격 문에서 Enter)
 		[260, "state", "playing"],
 		[270, "key", KEY_ESCAPE],    # 일시정지
 		[300, "shot", "f3_pause"],

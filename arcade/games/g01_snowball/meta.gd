@@ -50,6 +50,31 @@ func _init(sh: Node, gid: String) -> void:
 	game_id = gid
 	var saved: Variant = shell.opt(gid, "meta", {}) if shell else {}
 	d = (saved as Dictionary).duplicate(true) if saved is Dictionary else {}
+	_defaults()
+
+
+## 처음부터 다시: 강화 · 보석 · 펫 · 장비 · 스킨 · 환생 · 도감 · 패스를 모두 지운다.
+## 고른 버전(액션/방치형)과 시험용 무료 모드 설정만 남긴다.
+func reset() -> void:
+	var keep_mode := str(d.get("mode", "action"))
+	var keep_free := FREE_TEST
+	d = {}
+	_defaults()
+	d["mode"] = keep_mode
+	d["free"] = keep_free
+	FREE_TEST = keep_free
+	save()
+
+
+func set_free(on: bool) -> void:
+	FREE_TEST = on
+	d["free"] = on
+	save()
+
+
+func _defaults() -> void:
+	_fill("free", true)
+	FREE_TEST = bool(d["free"])
 	_fill("coins", 0.0)
 	_fill("gems", 60)          # 처음에 뽑기 두 번 해 볼 만큼
 	_fill("stars", 0)
@@ -95,7 +120,7 @@ static func season_now() -> String:
 
 ## 시험 중: 코인 · 시즌 패스를 값 없이 쓰고, 보석 상점의 묶음을 값 없이 산다. 정식으로 돌릴 때 false 로 바꾼다.
 ## (저장된 코인과 보석은 건드리지 않으므로, 끄면 원래 가진 만큼으로 돌아간다.)
-const FREE_TEST := true
+var FREE_TEST := true   # 저장 파일의 "free" 값을 따른다(내 정보 탭에서 켜고 끈다)
 const FREE_AMOUNT := 99999999
 
 

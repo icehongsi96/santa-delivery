@@ -13,6 +13,7 @@ var font: Font
 var tab := 0
 var note := ""
 var arm_rebirth := false
+var arm_reset := false
 var money: Label
 var foot: Label
 var tab_box: HBoxContainer
@@ -126,6 +127,7 @@ func _process(delta: float) -> void:
 func open() -> void:
 	visible = true
 	note = ""
+	arm_reset = false
 	arm_rebirth = false
 	refresh()
 
@@ -143,6 +145,7 @@ func step_tab(dir: int) -> void:
 
 func _set_tab(i: int) -> void:
 	tab = i
+	arm_reset = false
 	note = ""
 	arm_rebirth = false
 	refresh()
@@ -204,7 +207,7 @@ func refresh() -> void:
 			_tab_boost()
 		10:
 			_tab_gems()
-	foot.text = note if note != "" else "Q / E 탭 바꾸기   ·   ↑ ↓ 고르기   ·   Space 사기   ·   B 닫기"
+	foot.text = note if note != "" else "Q / E 탭 바꾸기   ·   ↑ ↓ 고르기   ·   Space 사기(꾹 누르면 계속)   ·   B 닫기"
 	# 첫 번째로 누를 수 있는 줄에 초점을 둔다
 	for c in rows.get_children():
 		if c is Button and not c.disabled:
@@ -247,6 +250,28 @@ func _tab_lobby() -> void:
 			team.append("%s Lv %d" % [m.PETS[k]["name"], m.pet_lv(k)])
 	_row("분대      " + (", ".join(team) if not team.is_empty() else "아직 없음 — 펫 탭에서 뽑아 보세요"), Callable())
 	_row("스킨      %s   —   %s" % [m.SKINS[m.skin()]["name"], m.SKINS[m.skin()]["desc"]], Callable())
+	_row("시험용 무료 모드   —   지금 %s   (켜면 코인 · 패스가 무료, 보석 상점도 무료)" % ("켜짐" if m.FREE_TEST else "꺼짐"), _toggle_free, true, ICE)
+	if arm_reset:
+		_row("정말 처음부터 다시 합니다 — 한 번 더 누르세요   (되돌릴 수 없습니다)", _do_reset, true, Color(1.0, 0.5, 0.45))
+	else:
+		_row("처음부터 다시 하기   (강화 · 보석 · 펫 · 장비 · 스킨 · 환생 · 도감을 모두 지웁니다)", _arm_reset, true, Color(1.0, 0.7, 0.6))
+
+
+func _toggle_free() -> void:
+	m.set_free(not m.FREE_TEST)
+	_say("시험용 무료 모드를 %s." % ("켰습니다" if m.FREE_TEST else "껐습니다"))
+
+
+func _arm_reset() -> void:
+	arm_reset = true
+	refresh()
+
+
+func _do_reset() -> void:
+	arm_reset = false
+	m.reset()
+	g.sfx("win")
+	g.after_reset()
 
 
 func _mode() -> void:

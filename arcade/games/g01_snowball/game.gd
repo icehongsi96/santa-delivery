@@ -386,6 +386,9 @@ func _begin() -> void:
 		shop.close()
 	if hub_root != null:
 		hub_root.visible = false
+	py = 0.0
+	pvy = 0.0
+	on_ground = true
 	player.rotation.y = PI
 	_repower()
 	_apply_speed()
@@ -395,6 +398,7 @@ func _begin() -> void:
 		for i in meta.up("start"):
 			pending.append("start")
 		banner("1단계", ICE, 1.8)
+		_start_fire()
 	_refresh_chips()
 	_update_hud()
 
@@ -491,8 +495,6 @@ func _input_game(event: InputEvent) -> void:
 		return   # 방치형에서는 산타가 알아서 싸운다
 	if event is InputEventMouseButton:
 		# 카드는 카드가 직접 클릭을 받는다. 그 밖의 클릭은 Space 와 같다.
-		if event.pressed and event.button_index == MOUSE_BUTTON_LEFT and not choosing:
-			_start_fire()
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
@@ -517,7 +519,7 @@ func _input_game(event: InputEvent) -> void:
 				_pick(sel)
 		return
 	if key == KEY_SPACE:
-		_start_fire()
+		jump_buf = 0.15
 
 
 
@@ -616,7 +618,7 @@ func _lose_life(why: String) -> void:
 		var mins := secs / 60
 		finish(["버틴 시간  %d분 %02d초" % [mins, secs % 60], "쓰러뜨린 눈사람  %d" % kills,
 			"물리친 보스  %d" % bosses_down, "레벨 %d   ·   %d단계" % [level, stage],
-			"번 코인  %d      B 작업실(강화 · 부스트 · 환생)" % int(run_coins)],
+			"번 코인  %d      Space 를 누르면 대기 마을로 돌아갑니다" % int(run_coins)],
 			"눈사람이 방어선을 넘었어요!")
 		# finish() 가 최고 점수를 올린 뒤라, 새 등급에 올랐으면 여기서 보상을 준다
 		var up_rank: Array = meta.rank_claim(maxi(best_score(), score))
@@ -2574,7 +2576,7 @@ func _snd(sfx_name: String, pitch := 1.0, vol_db := 0.0, gap := 0.07) -> void:
 
 func _how_text() -> String:
 	var mode := "〈 방치형 RPG 버전 〉   산타가 알아서 싸웁니다. 쓰러져도 끝나지 않고,\n자리를 비운 동안에도 코인이 쌓입니다. 모은 코인으로 작업실에서 키우세요." if idle \
-		else "〈 액션 버전 〉   A / D 이동  ·  Space 한 번 누르면 자동 발사\n눈사람과 보스가 방어선에 닿기 전에 모두 쓰러뜨리세요!"
+		else "〈 액션 버전 〉   A / D 이동  ·  Space 점프  ·  눈덩이는 스스로 나갑니다\n눈사람과 보스가 방어선에 닿기 전에 모두 쓰러뜨리세요!"
 	return mode + "\n\n레벨이 오르면 카드를 고르고, 끝까지 키운 스킬은 진화합니다.\n단계마다 보스가 옵니다. 번 코인과 보석은 판이 끝나도 남습니다.\n\nB  대기실 · 작업실(강화 · 장비 · 펫 · 환생 …)          V  버전 바꾸기"
 
 
@@ -2813,11 +2815,18 @@ func buy_card() -> bool:
 	return true
 
 
+func after_reset() -> void:
+	shop.close()
+	if shell:
+		shell.toast("처음부터 다시 시작합니다!")
+		shell.start_game.call_deferred(id, false)   # 대기 마을로
+
+
 func after_rebirth() -> void:
 	shop.close()
 	if shell:
 		shell.toast("환생했습니다!  환생 별 %d개" % int(meta.d["stars"]))
-		shell.restart_game()
+		shell.start_game.call_deferred(id, false)   # 대기 마을로
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -2839,8 +2848,21 @@ func _unhandled_input(event: InputEvent) -> void:
 			if key == KEY_B and not choosing:
 				toggle_shop()
 				return
-			if phase == Phase.TITLE and hub_root != null and (key == KEY_SPACE or key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_E):
+			if phase == Phase.OVER and (key == KEY_SPACE or key == KEY_ENTER or key == KEY_KP_ENTER):
+				# 판이 끝나면 곧바로 다시 싸우지 않고 대기 마을로 돌아간다
+				if clock - _over_clock > OVER_WAIT and shell:
+					shell.start_game.call_deferred(id, false)
+				return
+			if phase == Phase.TITLE and hub_root != null and (key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_E):
 				_hub_use()
+				return
+			if phase == Phase.TITLE and hub_root != null and key == KEY_SPACE:
+				if on_ground:
+					on_ground = false
+					pvy = JUMP_V
+					_snd("jump", 1.0, -6.0)
+					play_anim(player, "Jump", "Idle")
+					hub_walk = false
 				return
 			if key == KEY_F and phase == Phase.PLAYING and not choosing:
 				_cycle_speed()
@@ -2850,7 +2872,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 		elif shop.visible:
 			return
-		elif phase == Phase.TITLE and hub_root != null and event is InputEventMouseButton:
+		elif (phase == Phase.TITLE and hub_root != null or phase == Phase.OVER) and event is InputEventMouseButton:
 			return   # 대기 마을에서는 클릭으로 시작하지 않는다
 	super._unhandled_input(event)
 
@@ -2884,9 +2906,9 @@ const HUB_SPOTS := [
 	[7.0, -8.0, "snowman-hat", 2.2, "스킨", 4],
 	[10.5, -3.0, "present-a-round", 3.0, "보석 상점", 10],
 	[10.5, 2.5, "lantern", 2.2, "배수 부스트", 9],
-	[-6.0, 8.5, "candy-cane-red", 4.0, "환생", 5],
-	[6.0, 8.5, "snow-pile", 2.4, "버전 바꾸기", -2],
-	[0.0, 9.5, "present-a-rectangle", 2.6, "내 정보", 0],
+	[-11.5, 7.5, "candy-cane-red", 4.0, "환생", 5],
+	[0.0, 9.5, "snow-pile", 2.4, "버전 바꾸기", -2],
+	[11.5, 7.5, "present-a-rectangle", 2.6, "내 정보", 0],
 ]
 
 
@@ -2895,8 +2917,7 @@ func _build_hub() -> void:
 	add_child(hub_root)
 	for s: Array in HUB_SPOTS:
 		var pos := Vector3(float(s[0]), 0.0, float(s[1]))
-		model(hub_root, str(s[2]), pos, 180.0, float(s[3]))
-		_mi(m_halo, gold_halo_mat, pos + Vector3(0.0, 0.15, 0.0), hub_root).scale = Vector3.ONE * 4.5
+		_build_stall(pos, str(s[2]), float(s[3]), int(s[5]))
 		var l := Label3D.new()
 		l.font = font
 		l.font_size = 30
@@ -2906,11 +2927,11 @@ func _build_hub() -> void:
 		l.outline_modulate = Color(0.03, 0.05, 0.14)
 		l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		l.no_depth_test = true
-		l.position = pos + Vector3(0.0, 3.0, 0.0)
+		l.position = pos + Vector3(0.0, 4.6, 0.0)
 		hub_root.add_child(l)
 		hub_spots.append({"pos": pos, "name": str(s[4]), "tab": int(s[5]), "label": l})
 	_show_title()
-	hint("대기 마을입니다.  W A S D 로 돌아다니고, 가게 앞에서 Space.  썰매에서 Space 를 누르면 출격합니다.", 8.0)
+	hint("대기 마을입니다.  W A S D 이동 · Space 점프 · 가게 앞에서 E.  출격 문에서 E 를 누르면 싸우러 갑니다.", 8.0)
 
 
 func _hub_tick(delta: float) -> void:
@@ -2925,11 +2946,18 @@ func _hub_tick(delta: float) -> void:
 	var speed := 10.0 * meta.speed()
 	px = clampf(px + v.x * speed * delta, -12.0, 12.0)
 	hub_z = clampf(hub_z + v.y * speed * delta, -9.0, 10.5)
-	player.position = Vector3(px, 0.0, hub_z)
+	if not on_ground:
+		py += pvy * delta
+		pvy -= GRAVITY * delta
+		if py <= 0.0:
+			py = 0.0
+			on_ground = true
+			hub_walk = false
+	player.position = Vector3(px, py, hub_z)
 	if v.length() > 0.1:
 		player.rotation.y = lerp_angle(player.rotation.y, atan2(v.x, v.y), minf(delta * 12.0, 1.0))
 	var walking := v.length() > 0.1
-	if walking != hub_walk:
+	if on_ground and walking != hub_walk:
 		hub_walk = walking
 		play_anim(player, "Walk" if walking else "Idle", "", 1.6)
 	# 가장 가까운 가게
@@ -2946,7 +2974,7 @@ func _hub_tick(delta: float) -> void:
 		for i in hub_spots.size():
 			var l: Label3D = hub_spots[i]["label"]
 			if i == near:
-				l.text = "▼ Space\n%s" % hub_spots[i]["name"]
+				l.text = "▼ E 키\n%s" % hub_spots[i]["name"]
 				l.modulate = GOLD
 			else:
 				l.text = str(hub_spots[i]["name"])
@@ -2955,7 +2983,7 @@ func _hub_tick(delta: float) -> void:
 
 func _hub_use() -> void:
 	if hub_near < 0 or hub_near >= hub_spots.size():
-		hint("가게 앞으로 걸어가서 Space 를 누르세요.  썰매는 출격입니다.", 3.0)
+		hint("가게 앞으로 걸어가서 E 를 누르세요.  출격 문에서 E 를 누르면 싸우러 갑니다.", 3.0)
 		return
 	var tab := int(hub_spots[hub_near]["tab"])
 	if tab == -1:
@@ -2966,3 +2994,70 @@ func _hub_use() -> void:
 	else:
 		shop.tab = tab
 		toggle_shop()
+
+
+# ---- 가게 모형: 계산대 · 기둥 · 줄무늬 차양 · 간판을 상자로 짜 맞춘다
+
+const STALL_COLORS := {
+	1: Color(0.85, 0.25, 0.22), 2: Color(0.25, 0.5, 0.9), 3: Color(0.3, 0.7, 0.35), 4: Color(0.7, 0.4, 0.85),
+	10: Color(0.2, 0.75, 0.8), 9: Color(0.95, 0.65, 0.15), 5: Color(0.9, 0.45, 0.6), 0: Color(0.55, 0.6, 0.7),
+}
+
+
+func _block(parent: Node3D, size: Vector3, pos: Vector3, color: Color, tilt := 0.0) -> MeshInstance3D:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.roughness = 0.85
+	var b := MeshInstance3D.new()
+	b.mesh = mesh
+	b.material_override = mat
+	b.position = pos
+	b.rotation.x = tilt
+	parent.add_child(b)
+	return b
+
+
+func _build_stall(pos: Vector3, goods: String, goods_scale: float, tab: int) -> void:
+	var s := Node3D.new()
+	s.position = pos
+	hub_root.add_child(s)
+	var wood := Color(0.55, 0.36, 0.2)
+	var dark := Color(0.36, 0.22, 0.12)
+	var snow := Color(0.96, 0.98, 1.0)
+	if tab == -1:
+		# 출격 문: 기둥 둘에 가로대, 그 아래 썰매
+		for sx: float in [-2.2, 2.2]:
+			_block(s, Vector3(0.45, 4.4, 0.45), Vector3(sx, 2.2, 0.0), Color(0.85, 0.2, 0.2))
+			_block(s, Vector3(0.6, 0.3, 0.6), Vector3(sx, 4.5, 0.0), snow)
+			glow(s, Vector3(sx, 3.4, 0.4), 1.6, Color(1.0, 0.8, 0.4, 0.6))
+		_block(s, Vector3(5.2, 0.9, 0.35), Vector3(0.0, 4.1, 0.0), Color(0.2, 0.5, 0.3))
+		_block(s, Vector3(5.4, 0.22, 0.5), Vector3(0.0, 4.65, 0.0), snow)
+		model(s, goods, Vector3(0.0, 0.0, -0.8), 180.0, goods_scale)
+		return
+	if tab == -2:
+		# 표지판
+		_block(s, Vector3(0.25, 2.6, 0.25), Vector3(0.0, 1.3, 0.0), dark)
+		_block(s, Vector3(2.6, 1.1, 0.2), Vector3(0.0, 2.6, 0.05), wood)
+		_block(s, Vector3(2.8, 0.18, 0.4), Vector3(0.0, 3.22, 0.05), snow)
+		return
+	var color: Color = STALL_COLORS.get(tab, Color(0.8, 0.3, 0.3))
+	_block(s, Vector3(3.4, 1.1, 1.3), Vector3(0.0, 0.55, 0.3), wood)             # 계산대
+	_block(s, Vector3(3.7, 0.16, 1.6), Vector3(0.0, 1.18, 0.3), Color(0.78, 0.6, 0.38))
+	_block(s, Vector3(3.4, 3.0, 0.2), Vector3(0.0, 1.5, -0.9), dark)             # 뒷벽
+	_block(s, Vector3(3.0, 0.14, 0.5), Vector3(0.0, 2.0, -0.6), wood)            # 선반
+	for sx: float in [-1.65, 1.65]:
+		_block(s, Vector3(0.2, 3.0, 0.2), Vector3(sx, 1.5, 0.95), dark)          # 앞 기둥
+		_block(s, Vector3(0.2, 3.0, 0.2), Vector3(sx, 1.5, -0.9), dark)
+	# 줄무늬 차양(앞으로 기울어 있다)
+	for i in 6:
+		_block(s, Vector3(0.66, 0.14, 2.6), Vector3(-1.65 + i * 0.66, 3.25, 0.15), color if i % 2 == 0 else snow, 0.32)
+	_block(s, Vector3(4.1, 0.3, 0.2), Vector3(0.0, 2.86, 1.42), color.darkened(0.25))   # 차양 앞 단
+	_block(s, Vector3(4.1, 0.2, 0.5), Vector3(0.0, 3.72, -1.05), snow)                    # 지붕 위 눈
+	# 간판
+	_block(s, Vector3(2.4, 0.7, 0.15), Vector3(0.0, 4.05, -0.9), color.darkened(0.45))
+	# 진열한 물건과 불빛
+	model(s, goods, Vector3(0.0, 1.26, 0.3), 180.0, goods_scale * 0.42)
+	glow(s, Vector3(0.0, 2.3, 0.6), 2.2, Color(1.0, 0.78, 0.45, 0.45))
+	omni(s, Vector3(0.0, 2.4, 0.8), Color(1.0, 0.75, 0.45), 1.6, 6.0)
