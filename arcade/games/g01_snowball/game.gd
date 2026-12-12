@@ -48,9 +48,9 @@ const SKILLS := {
 	"deer": {"name": "루돌프 돌진", "max": 5, "color": Color(1.0, 0.6, 0.35),
 		"desc": "루돌프가 눈사람이 많은\n줄을 끝까지 달리며\n들이받습니다."},
 	"cocoa": {"name": "따뜻한 코코아", "max": 3, "color": Color(1.0, 0.6, 0.7),
-		"desc": "하트 칸이 하나 늘고,\n하트를 2칸 채웁니다."},
+		"desc": "따뜻한 김에 눈사람이\n녹아 걸음이 느려집니다."},
 	"shield": {"name": "얼음 방패", "max": 3, "color": Color(0.6, 0.85, 1.0),
-		"desc": "피해를 한 번 막아 줍니다.\n깨지면 잠시 뒤\n다시 생깁니다."},
+		"desc": "방어선에 닿은 눈사람을\n한 번 막아 줍니다. 깨지면\n잠시 뒤 다시 생깁니다."},
 	"boots": {"name": "날쌘 장화", "max": 3, "color": Color(0.6, 1.0, 0.62),
 		"desc": "산타가 더 빨리 움직입니다."},
 }
@@ -83,12 +83,14 @@ const EVO := {
 	"bomb": ["선물 대폭발", "더 크게, 더 세게\n터집니다.", "범위 +35% · 피해 +50%"],
 	"bolt": ["천둥 종", "번개가 네 명 더\n옮겨 붙습니다.", "감전 +4명 · 피해 +50%"],
 	"deer": ["썰매 돌격", "루돌프가 더 자주,\n더 세게 달립니다.", "간격 -30% · 피해 +50%"],
-	"cocoa": ["끓는 코코아", "시간이 지나면 하트가\n저절로 하나씩 찹니다.", "36초마다 하트 +1"],
+	"cocoa": ["끓는 코코아", "눈사람이 흐물흐물해져\n훨씬 더 느려집니다.", "눈사람 걸음 -5% 더"],
 	"shield": ["수정 방패", "깨진 방패가 훨씬 빨리\n다시 생깁니다.", "다시 생기는 시간 -40%"],
 	"boots": ["바람 장화", "바람처럼 빠르게\n움직입니다.", "이동 속도 +25%"],
 }
 const Meta := preload("res://games/g01_snowball/meta.gd")
 const Shop := preload("res://games/g01_snowball/shop.gd")
+const HUB_START_Z := -5.0   # 대기 마을에서 산타가 처음 서는 자리(출격 썰매 바로 앞)
+const BOSS_WALK := 0.4      # 보스가 방어선으로 걸어오는 빠르기(멈춘 자리에서 약 45초)
 const WALL_GROWTH := 1.35   # 4단계부터 단계마다 체력이 이만큼씩 더 곱해진다(1.0 이면 벽 없음)
 const IDLE_STAGE_SECS := 22.0   # 방치형에서는 보스가 더 빨리 온다
 const BOSS_NAMES := ["대왕 눈사람", "서리 마법사", "눈사태 대장"]
@@ -210,6 +212,13 @@ var save_t := 0.0
 var skin_mat: StandardMaterial3D
 var retreats := 0
 var retreat_due := false
+var auto_up_t := 0.5
+var hub_root: Node3D          # 대기 마을(제목 화면에서 걸어 다니는 곳)
+var hub_spots: Array[Dictionary] = []   # {pos, name, tab, label}
+var hub_z := HUB_START_Z
+var hub_near := -1
+var hub_boxed := true
+var hub_walk := false
 var run_coins := 0.0
 var gift_pet_t := 0.0
 var timers := {}           # 스킬 이름 → 다시 나가기까지 남은 시간
@@ -353,8 +362,8 @@ func _setup() -> void:
 		skill[k] = 0
 		timers[k] = 0.0
 	# 제목 화면에서는 안내 상자에 가리지 않게 왼쪽에 서 있다가, 시작하면 가운데로 온다
-	px = -8.0
-	player = santa(self, Vector3(px, 0.0, PLAYER_Z), 180.0, 1.25)
+	px = 0.0
+	player = santa(self, Vector3(px, 0.0, HUB_START_Z), 180.0, 1.25)
 	dome = _mi(m_lump, dome_mat, Vector3.ZERO)
 	dome.scale = Vector3(2.3, 2.3, 2.3)
 	dome.visible = false
@@ -365,13 +374,19 @@ func _setup() -> void:
 	_apply_pet()
 	if not backdrop:
 		_build_ui()
+		_build_hub()
 
 
 func _begin() -> void:
 	create_tween().tween_property(self, "px", 0.0, 0.35).set_trans(Tween.TRANS_SINE)
 	lbl_center.add_theme_color_override("font_color", RED)
-	max_lives = BASE_LIVES + meta.hearts_plus()
-	lives = max_lives
+	max_lives = 1
+	lives = 1
+	if shop.visible:
+		shop.close()
+	if hub_root != null:
+		hub_root.visible = false
+	player.rotation.y = PI
 	_repower()
 	_apply_speed()
 	if idle:
@@ -390,7 +405,7 @@ func _tick(delta: float) -> void:
 		card_wait = maxf(card_wait - delta, 0.0)
 		card_foot.modulate.a = 0.35 if card_wait > 0.0 else 1.0
 		return
-	if shop.visible and not idle:
+	if shop.visible and not idle and not auto:
 		return   # 작업실을 여는 동안에도 싸움이 멈춘다(방치형은 계속 싸운다)
 	if retreat_due:
 		_idle_retreat()
@@ -444,12 +459,16 @@ func _idle(delta: float) -> void:
 	jump_mat.albedo_color.a = 0.26 + 0.1 * sin(clock * 12.0)
 	dome.visible = shield_up and playing
 	dome.position = Vector3(px, py + 1.8, PLAYER_Z)
+	var in_hub := phase == Phase.TITLE and hub_root != null
+	if in_hub:
+		_hub_tick(delta)
+	var pz := hub_z if in_hub else PLAYER_Z
 	for i in squad.size():
 		# 왼쪽 · 오른쪽 번갈아, 바깥으로 한 칸씩
 		var off := (2.1 + 1.7 * (i / 2)) * (-1.0 if i % 2 == 0 else 1.0)
-		var to := Vector3(clampf(px + off, -FIELD_X - 3.0, FIELD_X + 3.0), py * 0.6 + absf(sin(clock * 4.0 + i)) * 0.25, PLAYER_Z + 0.5 + 0.4 * (i / 2))
+		var to := Vector3(clampf(px + off, -FIELD_X - 3.0, FIELD_X + 3.0), py * 0.6 + absf(sin(clock * 4.0 + i)) * 0.25, pz + 0.5 + 0.4 * (i / 2))
 		squad[i].position = squad[i].position.lerp(to, minf(delta * 6.0, 1.0))
-	wallet.text = "코인 %d   ·   보석 %d      %sB 작업실%s" % [meta.coins(), meta.gems(),
+	wallet.text = "%s      %sB 작업실%s" % [("코인 무료   ·   보석 %d" % meta.gems()) if meta.FREE_TEST else "코인 %d   ·   보석 %d" % [meta.coins(), meta.gems()],
 		("F 빠르기 ×%d      " % meta.speed_now()) if (meta.speed_max() > 1 and phase == Phase.PLAYING) else "", "  ●" if meta.pass_waiting() > 0 else ""]
 	wallet.visible = not choosing
 	if boss != null:
@@ -499,8 +518,7 @@ func _input_game(event: InputEvent) -> void:
 		return
 	if key == KEY_SPACE:
 		_start_fire()
-	elif key == KEY_W or key == KEY_UP:
-		jump_buf = 0.15
+
 
 
 func set_paused(on: bool) -> void:
@@ -523,7 +541,7 @@ func _move_player(delta: float) -> void:
 	px = clampf(px + pvx * delta, -FIELD_X, FIELD_X)
 	# 점프
 	jump_buf = maxf(jump_buf - delta, 0.0)
-	if (auto or idle) and bot_jump:
+	if false:
 		bot_jump = false
 		jump_buf = 0.1
 	if on_ground and jump_buf > 0.0:
@@ -569,26 +587,25 @@ func _hit_santa() -> void:
 
 
 func _lose_life(why: String) -> void:
-	if randf() < meta.block():
+	if why == "breach" and randf() < meta.block():
 		popup(Vector3(px, py + 5.0, PLAYER_Z), "막았다!", GOLD, 72)
 		_snd("click", 1.2, -2.0)
 		return
-	if shield_up:
+	if why == "breach" and shield_up:
 		shield_up = false
 		shield_t = _shield_secs(_lv("shield"))
 		_puff(Vector3(px, py + 2.0, PLAYER_Z), ICE, 26, 8.0)
 		_snd("crack", 1.0, 0.0)
 		popup(Vector3(px, py + 5.0, PLAYER_Z), "방패가 막았다!", ICE, 72)
 		return
-	lives -= 1
+	lives = 0   # 하트는 없다. 방어선에 닿으면 그대로 끝난다.
 	lost[why] = int(lost[why]) + 1
 	shake(0.6)
 	flash()
 	sfx("bad")
 	if lives <= 0 and idle:
 		# 방치형에서는 끝나지 않는다. 한 단계 물러나 다시 싸운다(정리는 다음 프레임에).
-		lives = max_lives
-		hurt_t = 2.5
+		lives = 1
 		retreat_due = true
 		return
 	if lives <= 0:
@@ -600,7 +617,7 @@ func _lose_life(why: String) -> void:
 		finish(["버틴 시간  %d분 %02d초" % [mins, secs % 60], "쓰러뜨린 눈사람  %d" % kills,
 			"물리친 보스  %d" % bosses_down, "레벨 %d   ·   %d단계" % [level, stage],
 			"번 코인  %d      B 작업실(강화 · 부스트 · 환생)" % int(run_coins)],
-			"눈사람이 마을에 들어왔어요!" if why == "breach" else "산타가 눈에 파묻혔어요!")
+			"눈사람이 방어선을 넘었어요!")
 		# finish() 가 최고 점수를 올린 뒤라, 새 등급에 올랐으면 여기서 보상을 준다
 		var up_rank: Array = meta.rank_claim(maxi(best_score(), score))
 		if int(up_rank[2]) >= 0:
@@ -705,7 +722,7 @@ func _stat(k: String, lv: int) -> String:
 		"pierce":
 			return "뚫지 못함" if lv == 0 else "눈사람 %d명 관통" % lv
 		"cocoa":
-			return "하트 %d칸" % (BASE_LIVES + lv)
+			return "눈사람 걸음 -%d%%" % (8 * lv)
 		"boots":
 			return "이동 속도 +%d%%" % (15 * lv)
 	if lv <= 0:
@@ -1232,6 +1249,14 @@ func _roll_kind() -> String:
 
 
 ## 단계가 오를수록 눈사람이 단단해진다.
+## 코코아 스킬과 선물 요정 펫이 눈사람의 걸음을 늦춘다(1 이면 그대로).
+func _foe_slow() -> float:
+	var cut := 0.08 * _lv("cocoa") + 0.05 * mini(_ev("cocoa"), 4)
+	if meta.pet_lv("gift") > 0:
+		cut += 0.03 + 0.01 * meta.pet_lv("gift")
+	return 1.0 - minf(cut, 0.6)
+
+
 func _hp_mult() -> float:
 	var s := float(stage - 1)
 	return (1.0 + 0.6 * s + 0.18 * s * s) * _wall()
@@ -1302,6 +1327,8 @@ func _move_foes(delta: float) -> void:
 			if pos.z > SPAWN_Z:
 				pos.z = maxf(pos.z - f.kb * delta, SPAWN_Z)
 			f.kb = lerpf(f.kb, 0.0, minf(delta * 6.0, 1.0))
+		if retreat_due:
+			break
 		if f.frozen > 0.0:
 			f.frozen -= delta
 			if f.frozen <= 0.0:
@@ -1310,7 +1337,7 @@ func _move_foes(delta: float) -> void:
 				f.slow = 1.5
 				_overlay(f)
 		else:
-			var v := f.speed * (0.55 if f.slow > 0.0 else 1.0)
+			var v := f.speed * (0.55 if f.slow > 0.0 else 1.0) * _foe_slow()
 			f.slow = maxf(f.slow - delta, 0.0)
 			pos.z += v * delta
 			var amp := sway * (2.2 if f.kind == "runt" else 1.0)
@@ -1411,12 +1438,10 @@ func _draw_cards() -> Array[String]:
 			break
 		if not out.has(k):
 			out.append(k)
-	for k: String in ["power", "sip", "bonus"]:
+	for k: String in ["power", "bonus"]:
 		if out.size() < 3:
 			out.append(k)
 	out.shuffle()
-	if lives <= 2 and lives < max_lives and randf() < 0.5:
-		out[0] = "sip"   # 위태로우면 숨 돌릴 카드도 한 장 끼운다
 	return out
 
 
@@ -1461,10 +1486,7 @@ func _apply(k: String) -> void:
 		_:
 			var lv := _lv(k) + 1
 			skill[k] = lv
-			if k == "cocoa":
-				max_lives += 1
-				lives = mini(lives + 2, max_lives)
-			elif k == "shield":
+			if k == "shield":
 				shield_up = true
 			elif TIMED.has(k):
 				timers[k] = 0.3   # 새로 얻거나 키운 스킬은 곧바로 한 번 보여 준다
@@ -1670,10 +1692,22 @@ func _boss_tick(delta: float) -> void:
 		"enter":
 			bn.position.z = move_toward(bn.position.z, BOSS_Z, 12.0 * delta)
 			if bn.position.z >= BOSS_Z:
-				boss_state = "idle"
-				boss_t = 1.2
+				boss_state = "march"
+				boss_t = 5.0
 				shake(0.4)
 				_snd("thud", 0.7, 0.0)
+				hint("보스가 방어선으로 걸어옵니다. 닿기 전에 쓰러뜨리세요!", 4.0)
+		"march":
+			# 공격하지 않는다. 부하를 부르며 방어선까지 걸어올 뿐이다.
+			bn.position.z += BOSS_WALK * tp * dt * _foe_slow()
+			b.body.position.y = absf(sin(clock * 3.0)) * 0.25
+			boss_t -= dt
+			if boss_t <= 0.0:
+				boss_t = 7.0 / tp
+				_boss_summon()
+			if bn.position.z >= LINE_Z - 1.5:
+				_lose_life("hit")   # 보스는 막을 수 없다
+				return
 		"idle":
 			_boss_drift(dt, 1.0)
 			boss_t -= dt
@@ -1876,7 +1910,7 @@ func _boss_enrage() -> void:
 	shake(0.5)
 	flash(Color(1.0, 0.3, 0.2), 0.22)
 	_snd("bad", 0.6, 2.0)
-	hint("보스가 화났습니다. 공격이 더 빠르고 많아집니다!", 3.5)
+	hint("보스가 화났습니다. 더 빨리 걸어옵니다!", 3.5)
 
 
 func _boss_down(f: Foe) -> void:
@@ -1904,7 +1938,6 @@ func _boss_down(f: Foe) -> void:
 	for o in foes:
 		if not o.dead:
 			_freeze(o, 1.6)
-	lives = mini(lives + 1, max_lives)
 	stage += 1
 	stage_t = 0.0
 	warned = false
@@ -2182,7 +2215,7 @@ func _bot_choice() -> int:
 		var rank := BOT_WANT.find(k.trim_prefix("evo:"))
 		if k.begins_with("evo:") and _ev(k.trim_prefix("evo:")) == 0:
 			rank -= 100   # 첫 진화는 놓치지 않는다
-		if lives <= 2 and (k == "cocoa" or k == "sip" or k == "shield"):
+		if false:
 			rank = -200   # 하트가 모자라면 살아남는 카드부터
 		if rank < best_rank:
 			best_rank = rank
@@ -2193,9 +2226,9 @@ func _bot_choice() -> int:
 # ================================================================ 화면 글자
 
 func _update_hud() -> void:
-	var mid := hearts(lives, max_lives)
-	if shield_up:
-		mid += "  ◆"
+	var mid := "방어선을 지켜라!"
+	if _lv("shield") > 0:
+		mid += "   얼음 방패 ◆" if shield_up else "   얼음 방패 ◇"
 	set_hud("점수 %d" % score, mid, ("방치형   ·   " if idle else "") + "Lv %d   ·   %d단계" % [level, stage])
 	xp_fill.size.x = xp_bar.size.x * clampf(float(xp) / float(_need(level)), 0.0, 1.0)
 
@@ -2541,15 +2574,18 @@ func _snd(sfx_name: String, pitch := 1.0, vol_db := 0.0, gap := 0.07) -> void:
 
 func _how_text() -> String:
 	var mode := "〈 방치형 RPG 버전 〉   산타가 알아서 싸웁니다. 쓰러져도 끝나지 않고,\n자리를 비운 동안에도 코인이 쌓입니다. 모은 코인으로 작업실에서 키우세요." if idle \
-		else "〈 액션 버전 〉   A / D 이동  ·  W / ↑ 점프  ·  Space 한 번 누르면 자동 발사\n빨간 표시는 비키고, 노란 표시는 뛰어넘으세요!"
-	return mode + "\n\n레벨이 오르면 카드를 고르고, 끝까지 키운 스킬은 진화합니다.\n단계마다 보스가 옵니다. 번 코인과 보석은 판이 끝나도 남습니다.\n\nV  버전 바꾸기(액션 ↔ 방치형)          B  작업실(강화 · 장비 · 펫 · 환생 …)"
+		else "〈 액션 버전 〉   A / D 이동  ·  Space 한 번 누르면 자동 발사\n눈사람과 보스가 방어선에 닿기 전에 모두 쓰러뜨리세요!"
+	return mode + "\n\n레벨이 오르면 카드를 고르고, 끝까지 키운 스킬은 진화합니다.\n단계마다 보스가 옵니다. 번 코인과 보석은 판이 끝나도 남습니다.\n\nB  대기실 · 작업실(강화 · 장비 · 펫 · 환생 …)          V  버전 바꾸기"
 
 
 func _show_title() -> void:
-	var body := how
-	if best_score() > 0:
-		body += "\n\n최고 기록  %d   ·   등급  %s" % [best_score(), meta.RANKS[meta.rank_of(best_score())]["name"]]
-	_show_box(str(info.get("name", "게임")), body, "Space 시작   ·   Esc 메뉴")
+	# 제목 상자 대신 대기 마을을 걸어 다닌다. 버전이 바뀌면 표지판 글자만 고친다.
+	for s in hub_spots:
+		if int(s["tab"]) == -1:
+			s["name"] = "출격! (%s)" % ("방치형" if idle else "액션")
+		elif int(s["tab"]) == -2:
+			s["name"] = "버전 바꾸기"
+	hub_near = -2   # 다음 프레임에 표지 글자를 다시 쓴다
 
 
 func _toggle_mode() -> void:
@@ -2583,10 +2619,6 @@ func _earn(coin: float, pass_xp: float) -> void:
 ## 작업실에서 뭔가 사거나 갈아입은 뒤: 바뀐 값을 지금 판에도 바로 적용한다.
 func _meta_changed() -> void:
 	_repower()
-	var top := BASE_LIVES + meta.hearts_plus() + _lv("cocoa")
-	if top > max_lives:
-		lives += top - max_lives
-		max_lives = top
 	_apply_skin()
 	_apply_pet()
 	if phase == Phase.PLAYING:
@@ -2655,16 +2687,26 @@ func _tick_meta(delta: float) -> void:
 			b.knock = 4.0
 			balls.append(b)
 		n.set_meta("t", left)
-	if meta.pet_lv("gift") > 0:
+	if false:
 		gift_pet_t += delta
 		if gift_pet_t >= 42.0 - 3.0 * meta.pet_lv("gift"):
 			gift_pet_t = 0.0
 			_heal(1, "선물 요정")
-	if _ev("cocoa") > 0:
+	if false:
 		regen_t += delta
 		if regen_t >= maxf(15.0, 39.0 - 3.0 * _ev("cocoa")):
 			regen_t = 0.0
 			_heal(1, "코코아")
+	# 자동 강화: 0.5초에 하나씩
+	auto_up_t -= delta
+	if auto_up_t <= 0.0:
+		auto_up_t = 0.5
+		var got: String = meta.auto_step()
+		if got != "":
+			_repower()
+			popup(Vector3(px, py + 5.0, PLAYER_Z), "자동 강화: %s" % got, GOLD, 60)
+			if shop.visible:
+				shop.refresh()
 	save_t += delta
 	if save_t >= 15.0:
 		save_t = 0.0
@@ -2733,6 +2775,16 @@ func _idle_retreat() -> void:
 
 # ---- 작업실
 
+func can_start() -> bool:
+	return phase == Phase.TITLE
+
+
+## 대기실의 "출격" 단추.
+func lobby_start() -> void:
+	shop.close()
+	start()
+
+
 func toggle_shop() -> void:
 	if shop.visible:
 		shop.close()
@@ -2787,6 +2839,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if key == KEY_B and not choosing:
 				toggle_shop()
 				return
+			if phase == Phase.TITLE and hub_root != null and (key == KEY_SPACE or key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_E):
+				_hub_use()
+				return
 			if key == KEY_F and phase == Phase.PLAYING and not choosing:
 				_cycle_speed()
 				return
@@ -2795,6 +2850,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 		elif shop.visible:
 			return
+		elif phase == Phase.TITLE and hub_root != null and event is InputEventMouseButton:
+			return   # 대기 마을에서는 클릭으로 시작하지 않는다
 	super._unhandled_input(event)
 
 
@@ -2813,3 +2870,99 @@ func _cycle_speed() -> void:
 	meta.save()
 	_apply_speed()
 	banner("빠르기 ×%d" % meta.speed_now(), ICE, 1.0)
+
+
+# ================================================================ 대기 마을
+# 판을 시작하기 전, 산타가 자유롭게 걸어 다니는 곳. 가게 앞에 서서 Space 를 누르면 그 탭이 열린다.
+
+const HUB_SPOTS := [
+	# [x, z, 모형, 크기, 이름, 탭(-1 출격 · -2 버전 바꾸기)]
+	[0.0, -7.5, "sled-long", 2.2, "출격!", -1],
+	[-10.5, 2.5, "present-a-cube", 3.0, "강화", 1],
+	[-10.5, -3.0, "present-b-rectangle", 3.0, "장비 뽑기", 2],
+	[-7.0, -8.0, "reindeer", 1.8, "펫 뽑기", 3],
+	[7.0, -8.0, "snowman-hat", 2.2, "스킨", 4],
+	[10.5, -3.0, "present-a-round", 3.0, "보석 상점", 10],
+	[10.5, 2.5, "lantern", 2.2, "배수 부스트", 9],
+	[-6.0, 8.5, "candy-cane-red", 4.0, "환생", 5],
+	[6.0, 8.5, "snow-pile", 2.4, "버전 바꾸기", -2],
+	[0.0, 9.5, "present-a-rectangle", 2.6, "내 정보", 0],
+]
+
+
+func _build_hub() -> void:
+	hub_root = Node3D.new()
+	add_child(hub_root)
+	for s: Array in HUB_SPOTS:
+		var pos := Vector3(float(s[0]), 0.0, float(s[1]))
+		model(hub_root, str(s[2]), pos, 180.0, float(s[3]))
+		_mi(m_halo, gold_halo_mat, pos + Vector3(0.0, 0.15, 0.0), hub_root).scale = Vector3.ONE * 4.5
+		var l := Label3D.new()
+		l.font = font
+		l.font_size = 30
+		l.fixed_size = true
+		l.pixel_size = 0.0011
+		l.outline_size = 12
+		l.outline_modulate = Color(0.03, 0.05, 0.14)
+		l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		l.no_depth_test = true
+		l.position = pos + Vector3(0.0, 3.0, 0.0)
+		hub_root.add_child(l)
+		hub_spots.append({"pos": pos, "name": str(s[4]), "tab": int(s[5]), "label": l})
+	_show_title()
+	hint("대기 마을입니다.  W A S D 로 돌아다니고, 가게 앞에서 Space.  썰매에서 Space 를 누르면 출격합니다.", 8.0)
+
+
+func _hub_tick(delta: float) -> void:
+	if hub_boxed:
+		hub_boxed = false
+		_hide_box()   # 공통 제목 상자는 쓰지 않는다
+	var v := Vector2.ZERO
+	if not shop.visible and not paused and not auto:
+		v = Vector2(axis_x(), -axis_y())
+	if v.length() > 1.0:
+		v = v.normalized()
+	var speed := 10.0 * meta.speed()
+	px = clampf(px + v.x * speed * delta, -12.0, 12.0)
+	hub_z = clampf(hub_z + v.y * speed * delta, -9.0, 10.5)
+	player.position = Vector3(px, 0.0, hub_z)
+	if v.length() > 0.1:
+		player.rotation.y = lerp_angle(player.rotation.y, atan2(v.x, v.y), minf(delta * 12.0, 1.0))
+	var walking := v.length() > 0.1
+	if walking != hub_walk:
+		hub_walk = walking
+		play_anim(player, "Walk" if walking else "Idle", "", 1.6)
+	# 가장 가까운 가게
+	var near := -1
+	var best := 3.2 * 3.2
+	for i in hub_spots.size():
+		var p: Vector3 = hub_spots[i]["pos"]
+		var d2 := (p.x - px) * (p.x - px) + (p.z - hub_z) * (p.z - hub_z)
+		if d2 < best:
+			best = d2
+			near = i
+	if near != hub_near:
+		hub_near = near
+		for i in hub_spots.size():
+			var l: Label3D = hub_spots[i]["label"]
+			if i == near:
+				l.text = "▼ Space\n%s" % hub_spots[i]["name"]
+				l.modulate = GOLD
+			else:
+				l.text = str(hub_spots[i]["name"])
+				l.modulate = Color(0.85, 0.9, 1.0)
+
+
+func _hub_use() -> void:
+	if hub_near < 0 or hub_near >= hub_spots.size():
+		hint("가게 앞으로 걸어가서 Space 를 누르세요.  썰매는 출격입니다.", 3.0)
+		return
+	var tab := int(hub_spots[hub_near]["tab"])
+	if tab == -1:
+		start()
+	elif tab == -2:
+		_toggle_mode()
+		hint("방치형 RPG 버전: 산타가 알아서 싸웁니다." if idle else "액션 버전: 직접 움직이며 싸웁니다.", 3.5)
+	else:
+		shop.tab = tab
+		toggle_shop()

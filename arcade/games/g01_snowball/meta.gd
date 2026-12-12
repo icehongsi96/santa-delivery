@@ -6,18 +6,18 @@ extends RefCounted
 # 코인으로 사는 강화. cost = base * grow^레벨
 const UPS := {
 	"atk": {"name": "공격력", "base": 40.0, "grow": 1.32, "max": 999, "unit": "모든 피해 +8%"},
-	"def": {"name": "방어력", "base": 60.0, "grow": 1.4, "max": 10, "unit": "피해를 막을 확률 +3%"},
+	"def": {"name": "방어력", "base": 60.0, "grow": 1.4, "max": 10, "unit": "방어선에 닿은 눈사람을 막을 확률 +3%"},
 	"hp": {"name": "하트 칸", "base": 300.0, "grow": 2.2, "max": 5, "unit": "하트 칸 +1"},
 	"coin": {"name": "코인 벌이", "base": 50.0, "grow": 1.35, "max": 999, "unit": "얻는 코인 +10%"},
 	"xp": {"name": "배움", "base": 50.0, "grow": 1.35, "max": 15, "unit": "경험치 +8%"},
 	"start": {"name": "시작 카드", "base": 200.0, "grow": 2.0, "max": 5, "unit": "시작할 때 카드 +1장"},
 }
-const UP_ORDER := ["atk", "def", "hp", "coin", "xp", "start"]
+const UP_ORDER := ["atk", "def", "coin", "xp", "start"]   # 하트가 없어져 "hp" 는 쓰지 않는다
 
 const PETS := {
 	"deer": {"name": "아기 루돌프", "desc": "옆에서 눈덩이를 같이 던집니다", "model": "reindeer", "scale": 1.3},
 	"snowman": {"name": "꼬마 눈사람", "desc": "코인을 더 많이 줍습니다", "model": "snowman", "scale": 1.1},
-	"gift": {"name": "선물 요정", "desc": "가끔 하트를 하나 채워 줍니다", "model": "present-a-round", "scale": 1.5},
+	"gift": {"name": "선물 요정", "desc": "눈사람의 걸음을 늦춥니다", "model": "present-a-round", "scale": 1.5},
 	"lantern": {"name": "길잡이 등불", "desc": "경험치를 더 많이 얻습니다", "model": "lantern", "scale": 0.8},
 }
 const PET_ORDER := ["deer", "snowman", "gift", "lantern"]
@@ -93,20 +93,32 @@ static func season_now() -> String:
 
 # ---------------------------------------------------------------- 돈
 
+## 시험 중: 코인 · 시즌 패스를 값 없이 쓰고, 보석 상점의 묶음을 값 없이 산다. 정식으로 돌릴 때 false 로 바꾼다.
+## (저장된 코인과 보석은 건드리지 않으므로, 끄면 원래 가진 만큼으로 돌아간다.)
+const FREE_TEST := true
+const FREE_AMOUNT := 99999999
+
+
 func coins() -> int:
-	return int(d["coins"])
+	return FREE_AMOUNT if FREE_TEST else int(d["coins"])
 
 
 func gems() -> int:
-	return int(d["gems"])
+	return int(d["gems"])   # 보석은 무료가 아니다. 대신 시험 중에는 보석 상점에서 값 없이 살 수 있다.
 
 
 func add_coins(n: float) -> void:
+	if FREE_TEST and n < 0.0:
+		return
 	d["coins"] = float(d["coins"]) + n
 
 
 func add_gems(n: int) -> void:
 	d["gems"] = int(d["gems"]) + n
+
+
+func pass_is_open() -> bool:
+	return FREE_TEST or bool(d["pass_open"])
 
 
 func add_pass(n: float) -> void:
@@ -260,7 +272,7 @@ func pet_text(k: String) -> String:
 		"snowman":
 			return "코인 +%d%% · 피해 %d%% 로 던짐" % [15 + 5 * lv, 30 + 6 * lv]
 		"gift":
-			return "%d초마다 하트 +1 · 피해 %d%% 로 던짐" % [42 - 3 * lv, 30 + 6 * lv]
+			return "눈사람 걸음 -%d%% · 피해 %d%% 로 던짐" % [3 + lv, 30 + 6 * lv]
 		"lantern":
 			return "경험치 +%d%% · 피해 %d%% 로 던짐" % [10 + 4 * lv, 30 + 6 * lv]
 	return ""
@@ -295,7 +307,7 @@ func rebirth() -> bool:
 # ---------------------------------------------------------------- 시즌 패스
 
 func pass_tier() -> int:
-	return mini(int(float(d["pass_xp"]) / PASS_STEP), PASS_TIERS)
+	return PASS_TIERS if FREE_TEST else mini(int(float(d["pass_xp"]) / PASS_STEP), PASS_TIERS)
 
 
 ## i 번째 칸(1부터)의 보상: [코인, 보석]
@@ -307,7 +319,7 @@ func pass_reward(i: int, premium: bool) -> Array:
 
 func pass_waiting() -> int:
 	var n := pass_tier() - int(d["pass_free"])
-	if bool(d["pass_open"]):
+	if pass_is_open():
 		n += pass_tier() - int(d["pass_prem"])
 	return n
 
@@ -321,7 +333,7 @@ func pass_claim() -> Array:
 		c += int(r[0])
 		g += int(r[1])
 	d["pass_free"] = pass_tier()
-	if bool(d["pass_open"]):
+	if pass_is_open():
 		for i in range(int(d["pass_prem"]) + 1, pass_tier() + 1):
 			var r := pass_reward(i, true)
 			c += int(r[0])
@@ -334,7 +346,7 @@ func pass_claim() -> Array:
 
 
 func pass_unlock() -> bool:
-	if bool(d["pass_open"]) or gems() < PASS_PREMIUM_COST:
+	if pass_is_open() or gems() < PASS_PREMIUM_COST:
 		return false
 	add_gems(-PASS_PREMIUM_COST)
 	d["pass_open"] = true
@@ -549,5 +561,71 @@ func buy_boost(k: String) -> bool:
 	var b: Dictionary = d.get("boost", {})
 	b[k] = boost(k) + 1
 	d["boost"] = b
+	save()
+	return true
+
+
+# ---------------------------------------------------------------- 자동 강화(보석으로 여는 편의 기능)
+
+const AUTO_COST := 150
+
+
+func auto_owned() -> bool:
+	return bool(d.get("auto_owned", false))
+
+
+func auto_on() -> bool:
+	return auto_owned() and bool(d.get("auto_on", true))
+
+
+func buy_auto() -> bool:
+	if auto_owned() or gems() < AUTO_COST:
+		return false
+	add_gems(-AUTO_COST)
+	d["auto_owned"] = true
+	d["auto_on"] = true
+	save()
+	return true
+
+
+func toggle_auto() -> void:
+	d["auto_on"] = not auto_on()
+	save()
+
+
+## 코인이 모이는 대로 가장 싼 강화부터 하나 찍는다. 찍은 강화의 이름을 돌려준다(없으면 빈 글자).
+## 시험 중 무료 모드에서도 여기서는 실제로 번 코인만 쓴다(안 그러면 끝없이 찍힌다).
+func auto_step() -> String:
+	if not auto_on():
+		return ""
+	var pick := ""
+	for k: String in UP_ORDER:
+		if not up_maxed(k) and (pick == "" or up_cost(k) < up_cost(pick)):
+			pick = k
+	if pick == "" or float(d["coins"]) < float(up_cost(pick)):
+		return ""
+	d["coins"] = float(d["coins"]) - float(up_cost(pick))
+	d["up"][pick] = up(pick) + 1
+	return str(UPS[pick]["name"])
+
+
+# ---------------------------------------------------------------- 보석 상점
+# 실제 결제는 연결되어 있지 않다. 값은 화면에 보여 주기 위한 것이고,
+# FREE_TEST 인 동안에는 누르면 바로 보석이 들어온다. FREE_TEST 를 끄면 살 수 없다.
+
+const GEM_PACKS := [
+	{"name": "보석 한 줌", "gems": 100, "price": "1,200원"},
+	{"name": "보석 주머니", "gems": 550, "price": "5,900원"},
+	{"name": "보석 상자", "gems": 1200, "price": "12,000원"},
+	{"name": "보석 수레", "gems": 6500, "price": "59,000원"},
+	{"name": "보석 창고", "gems": 14000, "price": "119,000원"},
+]
+
+
+func buy_gems(i: int) -> bool:
+	if not FREE_TEST or i < 0 or i >= GEM_PACKS.size():
+		return false
+	add_gems(int(GEM_PACKS[i]["gems"]))
+	d["gems_bought"] = int(d.get("gems_bought", 0)) + int(GEM_PACKS[i]["gems"])
 	save()
 	return true

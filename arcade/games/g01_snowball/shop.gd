@@ -3,7 +3,7 @@ extends Control
 ## B 로 열고 닫는다. Q / E 로 탭을 바꾸고, ↑ ↓ 로 고른 뒤 Space / Enter, 또는 마우스 클릭.
 
 const UI := preload("res://common/ui.gd")
-const TABS := ["강화", "장비", "펫", "스킨", "환생", "패스", "랭킹", "도감", "부스트"]
+const TABS := ["대기", "강화", "장비", "펫", "스킨", "환생", "패스", "랭킹", "도감", "배수", "보석"]
 const GOLD := Color(1.0, 0.84, 0.3)
 const ICE := Color(0.7, 0.9, 1.0)
 
@@ -87,6 +87,42 @@ func _button(text: String, size: int) -> Button:
 	return b
 
 
+## 꾹 누르고 있으면 계속 눌러 준다(강화 · 뽑기 · 보석 사기만. 환생이나 출격은 아니다).
+const HOLDABLE := ["_buy_up", "_pull_gear", "_pull_pet", "_buy_gems", "_buy_boost"]
+var hold_i := -1
+var hold_t := 0.0
+var hold_rep := 0.0
+
+
+func _hold_start(i: int) -> void:
+	hold_i = i
+	hold_t = 0.0
+	hold_rep = 0.0
+
+
+func _process(delta: float) -> void:
+	if hold_i < 0 or not visible:
+		hold_i = -1
+		return
+	if not (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_physical_key_pressed(KEY_SPACE)
+			or Input.is_physical_key_pressed(KEY_ENTER)):
+		hold_i = -1
+		return
+	hold_t += delta
+	if hold_t < 0.4:
+		return
+	hold_rep -= delta
+	if hold_rep > 0.0:
+		return
+	hold_rep = 0.07
+	# 살 때마다 줄을 새로 그리므로, 같은 자리의 새 줄을 누른다
+	var b: Button = rows.get_child(hold_i) as Button if hold_i < rows.get_child_count() else null
+	if b == null or b.disabled or not b.has_meta("act"):
+		hold_i = -1
+		return
+	(b.get_meta("act") as Callable).call()
+
+
 func open() -> void:
 	visible = true
 	note = ""
@@ -118,6 +154,9 @@ func _row(text: String, act := Callable(), on := true, color := Color.WHITE) -> 
 	b.add_theme_color_override("font_color", color)
 	if act.is_valid() and on:
 		b.pressed.connect(act)
+		if HOLDABLE.has(str(act.get_method())):
+			b.set_meta("act", act)
+			b.button_down.connect(_hold_start.bind(rows.get_child_count()))
 	else:
 		b.disabled = true
 		b.focus_mode = Control.FOCUS_NONE
@@ -139,29 +178,32 @@ func refresh() -> void:
 		tab_btns[i].add_theme_color_override("font_color", GOLD if i == tab else Color(0.8, 0.85, 0.95))
 		tab_btns[i].add_theme_stylebox_override("normal",
 			UI.style(Color(0.18, 0.26, 0.55, 1.0) if i == tab else Color(0.07, 0.1, 0.25, 0.95), 10, GOLD if i == tab else Color(1, 1, 1, 0.1), 2 if i == tab else 1, 8))
-	if m.pass_waiting() > 0:
-		tab_btns[5].text = "시즌 패스 ●"
-	else:
-		tab_btns[5].text = "시즌 패스"
+	tab_btns[6].text = "패스 ●" if m.pass_waiting() > 0 else "패스"
+	if m.FREE_TEST:
+		money.text = "시험 중: 코인 · 패스 무료      보석 %d      환생 별 %d" % [m.gems(), int(m.d["stars"])]
 	match tab:
 		0:
-			_tab_up()
+			_tab_lobby()
 		1:
-			_tab_gear()
+			_tab_up()
 		2:
-			_tab_pet()
+			_tab_gear()
 		3:
-			_tab_skin()
+			_tab_pet()
 		4:
-			_tab_rebirth()
+			_tab_skin()
 		5:
-			_tab_pass()
+			_tab_rebirth()
 		6:
-			_tab_rank()
+			_tab_pass()
 		7:
-			_tab_dex()
+			_tab_rank()
 		8:
+			_tab_dex()
+		9:
 			_tab_boost()
+		10:
+			_tab_gems()
 	foot.text = note if note != "" else "Q / E 탭 바꾸기   ·   ↑ ↓ 고르기   ·   Space 사기   ·   B 닫기"
 	# 첫 번째로 누를 수 있는 줄에 초점을 둔다
 	for c in rows.get_children():
@@ -186,6 +228,32 @@ func _say(text: String) -> void:
 
 # ---------------------------------------------------------------- 탭
 
+## 대기실: 출격하기 전에 지금 산타가 어떤 상태인지 한눈에 본다.
+func _tab_lobby() -> void:
+	if g.can_start():
+		_row("▶  출격!      (%s 버전)" % ("방치형 RPG" if g.idle else "액션"), g.lobby_start, true, GOLD)
+		_row("버전 바꾸기      지금: %s" % ("방치형 RPG — 산타가 알아서 싸웁니다" if g.idle else "액션 — 직접 움직이며 싸웁니다"), _mode, true, ICE)
+	else:
+		_row("싸우는 중입니다.  B 로 돌아갑니다.", Callable(), true, GOLD)
+	var best: int = g.best_score()
+	_row("최고 기록 %d   ·   등급 %s   ·   가장 멀리 간 단계 %d   ·   환생 %d번" % [best, m.RANKS[m.rank_of(best)]["name"], m.best_reach(), int(m.d["rebirths"])], Callable())
+	_row("능력치      공격 ×%.2f   ·   공격 속도 ×%.1f   ·   코인 ×%.2f   ·   막을 확률 %d%%   ·   이동 ×%.2f" % [m.atk(), m.boost_mult("rate"), m.coin_mult(), roundi(m.block() * 100.0), m.speed()], Callable(), true, GOLD)
+	for s: String in m.SLOT_ORDER:
+		var gr: Dictionary = m.gear(s)
+		_row("장비      " + m.gear_text(s), Callable(), true, Color(0.6, 0.63, 0.72) if gr.is_empty() else m.RARITY_COLOR[int(gr["rar"])])
+	var team: Array[String] = []
+	for k: String in m.PET_ORDER:
+		if m.pet_lv(k) > 0:
+			team.append("%s Lv %d" % [m.PETS[k]["name"], m.pet_lv(k)])
+	_row("분대      " + (", ".join(team) if not team.is_empty() else "아직 없음 — 펫 탭에서 뽑아 보세요"), Callable())
+	_row("스킨      %s   —   %s" % [m.SKINS[m.skin()]["name"], m.SKINS[m.skin()]["desc"]], Callable())
+
+
+func _mode() -> void:
+	g._toggle_mode()
+	refresh()
+
+
 func _tab_up() -> void:
 	for k: String in m.UP_ORDER:
 		var u: Dictionary = m.UPS[k]
@@ -199,6 +267,10 @@ func _tab_up() -> void:
 	else:
 		_row("빠르기 ×%d 열기      보석 %d      (판을 하는 동안 F 로 바꿉니다)" % [m.speed_max() + 1, int(m.SPEED_COST[m.speed_max()])],
 			_buy_speed, m.gems() >= int(m.SPEED_COST[m.speed_max()]), ICE)
+	if not m.auto_owned():
+		_row("자동 강화 열기      보석 %d      (코인이 모이는 대로 가장 싼 강화부터 알아서 찍습니다)" % m.AUTO_COST, _buy_auto, m.gems() >= m.AUTO_COST, ICE)
+	else:
+		_row("자동 강화   —   지금 %s   (눌러서 바꾸기)" % ("켜짐" if m.auto_on() else "꺼짐"), _toggle_auto, true, GOLD if m.auto_on() else Color.WHITE)
 	if g.can_buy_card():
 		_row("스킬 카드 한 장 더  (이번 판만)      코인 %d" % g.card_cost(), _buy_card, m.coins() >= g.card_cost(), ICE)
 	else:
@@ -207,6 +279,15 @@ func _tab_up() -> void:
 
 func _buy_up(k: String) -> void:
 	_say("%s 을(를) 올렸습니다." % m.UPS[k]["name"] if m.buy_up(k) else "")
+
+
+func _buy_auto() -> void:
+	_say("자동 강화를 열었습니다. 코인이 모이면 알아서 찍습니다." if m.buy_auto() else "")
+
+
+func _toggle_auto() -> void:
+	m.toggle_auto()
+	_say("자동 강화를 %s." % ("켰습니다" if m.auto_on() else "껐습니다"))
 
 
 func _buy_speed() -> void:
@@ -218,6 +299,25 @@ func _buy_card() -> void:
 	if g.buy_card():
 		g.sfx("coin")
 		g.toggle_shop()   # 닫으면 바로 카드가 뜬다
+	else:
+		_say("")
+
+
+func _tab_gems() -> void:
+	_row("보석 상점   —   지금 가진 보석 %d" % m.gems(), Callable(), true, GOLD)
+	for i in m.GEM_PACKS.size():
+		var p: Dictionary = m.GEM_PACKS[i]
+		if m.FREE_TEST:
+			_row("%s      보석 %d      %s  →  시험 중 무료" % [p["name"], int(p["gems"]), p["price"]], _buy_gems.bind(i), true, ICE)
+		else:
+			_row("%s      보석 %d      %s" % [p["name"], int(p["gems"]), p["price"]], _buy_gems.bind(i), false)
+	_row("실제 결제는 연결되어 있지 않습니다. 시험 중에는 누르면 바로 들어옵니다." if m.FREE_TEST
+		else "실제 결제가 연결되어 있지 않아 지금은 살 수 없습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+
+
+func _buy_gems(i: int) -> void:
+	if m.buy_gems(i):
+		_say("%s — 보석 %d개를 받았습니다." % [m.GEM_PACKS[i]["name"], int(m.GEM_PACKS[i]["gems"])])
 	else:
 		_say("")
 
@@ -294,7 +394,7 @@ func _tab_rebirth() -> void:
 	_row("환생 %d번   ·   환생 별 %d개   (별 하나마다 피해 +15%%, 코인 +10%%)" % [int(m.d["rebirths"]), int(m.d["stars"])], Callable(), true, GOLD)
 	_row("이번 생에서 가장 멀리 간 단계: %d단계" % m.best_reach(), Callable())
 	_row("환생하면 코인과 코인 강화, 단계 기록이 처음으로 돌아갑니다.", Callable(), true, Color(0.7, 0.75, 0.85))
-	_row("보석 · 펫 · 장비 · 스킨 · 도감 · 시즌 패스는 그대로 남고, 보석 20개를 받습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+	_row("보석 · 펫 · 장비 · 스킨 · 부스트 · 도감 · 시즌 패스는 그대로 남고, 보석 20개를 받습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
 	if n <= 0:
 		_row("5단계까지 가면 환생할 수 있습니다.", Callable(), true, ICE)
 	elif arm_rebirth:
@@ -323,7 +423,7 @@ func _tab_pass() -> void:
 	_row("눈사람을 쓰러뜨리고 보스를 잡으면 패스 점수가 쌓입니다. 달이 바뀌면 새 시즌이 시작됩니다.", Callable(), true, Color(0.7, 0.75, 0.85))
 	var wait: int = m.pass_waiting()
 	_row("보상 받기   (받을 보상 %d개)" % wait, _claim_pass, wait > 0, ICE)
-	if not bool(m.d["pass_open"]):
+	if not m.pass_is_open():
 		_row("프리미엄 줄 열기      보석 %d      (칸마다 코인과 보석을 더 받습니다)" % m.PASS_PREMIUM_COST, _open_pass, m.gems() >= m.PASS_PREMIUM_COST)
 	else:
 		_row("프리미엄 줄이 열려 있습니다.", Callable(), true, GOLD)
