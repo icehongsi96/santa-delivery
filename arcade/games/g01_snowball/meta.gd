@@ -1,0 +1,553 @@
+extends RefCounted
+## 눈싸움 대작전의 "판이 끝나도 남는 것": 코인 · 보석 · 강화 · 환생 · 펫 · 장비 · 시즌 패스.
+## 껍데기의 저장 파일(opt.g01_snowball / meta)에 사전 하나로 들어간다.
+## 보석은 게임 안에서만 얻는다. 실제 돈으로 사는 기능은 없다.
+
+# 코인으로 사는 강화. cost = base * grow^레벨
+const UPS := {
+	"atk": {"name": "공격력", "base": 40.0, "grow": 1.32, "max": 999, "unit": "모든 피해 +8%"},
+	"def": {"name": "방어력", "base": 60.0, "grow": 1.4, "max": 10, "unit": "피해를 막을 확률 +3%"},
+	"hp": {"name": "하트 칸", "base": 300.0, "grow": 2.2, "max": 5, "unit": "하트 칸 +1"},
+	"coin": {"name": "코인 벌이", "base": 50.0, "grow": 1.35, "max": 999, "unit": "얻는 코인 +10%"},
+	"xp": {"name": "배움", "base": 50.0, "grow": 1.35, "max": 15, "unit": "경험치 +8%"},
+	"start": {"name": "시작 카드", "base": 200.0, "grow": 2.0, "max": 5, "unit": "시작할 때 카드 +1장"},
+}
+const UP_ORDER := ["atk", "def", "hp", "coin", "xp", "start"]
+
+const PETS := {
+	"deer": {"name": "아기 루돌프", "desc": "옆에서 눈덩이를 같이 던집니다", "model": "reindeer", "scale": 1.3},
+	"snowman": {"name": "꼬마 눈사람", "desc": "코인을 더 많이 줍습니다", "model": "snowman", "scale": 1.1},
+	"gift": {"name": "선물 요정", "desc": "가끔 하트를 하나 채워 줍니다", "model": "present-a-round", "scale": 1.5},
+	"lantern": {"name": "길잡이 등불", "desc": "경험치를 더 많이 얻습니다", "model": "lantern", "scale": 0.8},
+}
+const PET_ORDER := ["deer", "snowman", "gift", "lantern"]
+const PET_MAX := 10
+
+const SLOTS := {
+	"glove": {"name": "장갑", "what": "공격력", "base": [10.0, 20.0, 35.0, 60.0], "per": 3.0},
+	"coat": {"name": "외투", "what": "막을 확률", "base": [4.0, 8.0, 12.0, 18.0], "per": 0.5},
+	"boots": {"name": "장화", "what": "이동 속도", "base": [5.0, 10.0, 15.0, 22.0], "per": 1.0},
+}
+const SLOT_ORDER := ["glove", "coat", "boots"]
+const RARITY := ["일반", "희귀", "영웅", "전설"]
+const RARITY_COLOR := [Color(0.85, 0.88, 0.95), Color(0.45, 0.75, 1.0), Color(0.8, 0.5, 1.0), Color(1.0, 0.8, 0.25)]
+const RARITY_ODDS := [0.6, 0.27, 0.1, 0.03]
+const PULL_COST := 30
+const MERGE_AT := 5   # 강화 +5 를 채우면 한 등급 위로 합성된다
+
+# 시즌 패스: 달마다 새로 시작. 칸마다 무료 보상과 프리미엄 보상이 있다.
+const PASS_TIERS := 20
+const PASS_STEP := 400          # 한 칸에 필요한 패스 점수
+const PASS_PREMIUM_COST := 150  # 프리미엄 줄을 여는 값(보석)
+
+var shell: Node
+var game_id := ""
+var d := {}
+
+
+func _init(sh: Node, gid: String) -> void:
+	shell = sh
+	game_id = gid
+	var saved: Variant = shell.opt(gid, "meta", {}) if shell else {}
+	d = (saved as Dictionary).duplicate(true) if saved is Dictionary else {}
+	_fill("coins", 0.0)
+	_fill("gems", 60)          # 처음에 뽑기 두 번 해 볼 만큼
+	_fill("stars", 0)
+	_fill("rebirths", 0)
+	_fill("up", {})
+	_fill("life_best", 1)
+	_fill("pets", {})
+	_fill("pet", "")
+	_fill("gear", {})
+	_fill("mode", "action")
+	_fill("idle_stage", 1)
+	_fill("idle_time", 0)
+	_fill("season", "")
+	_fill("pass_xp", 0.0)
+	_fill("pass_free", 0)
+	_fill("pass_prem", 0)
+	_fill("pass_open", false)
+	var now := season_now()
+	if str(d["season"]) != now:
+		d["season"] = now
+		d["pass_xp"] = 0.0
+		d["pass_free"] = 0
+		d["pass_prem"] = 0
+		d["pass_open"] = false
+
+
+func _fill(k: String, v: Variant) -> void:
+	if not d.has(k):
+		d[k] = v
+
+
+func save() -> void:
+	if shell:
+		shell.set_opt(game_id, "meta", d.duplicate(true))
+
+
+static func season_now() -> String:
+	var t := Time.get_date_dict_from_system()
+	return "%d-%02d" % [t["year"], t["month"]]
+
+
+# ---------------------------------------------------------------- 돈
+
+func coins() -> int:
+	return int(d["coins"])
+
+
+func gems() -> int:
+	return int(d["gems"])
+
+
+func add_coins(n: float) -> void:
+	d["coins"] = float(d["coins"]) + n
+
+
+func add_gems(n: int) -> void:
+	d["gems"] = int(d["gems"]) + n
+
+
+func add_pass(n: float) -> void:
+	d["pass_xp"] = float(d["pass_xp"]) + n
+
+
+# ---------------------------------------------------------------- 강화
+
+func up(k: String) -> int:
+	return int((d["up"] as Dictionary).get(k, 0))
+
+
+func up_cost(k: String) -> int:
+	var u: Dictionary = UPS[k]
+	return roundi(float(u["base"]) * pow(float(u["grow"]), up(k)))
+
+
+func up_maxed(k: String) -> bool:
+	return up(k) >= int(UPS[k]["max"])
+
+
+func buy_up(k: String) -> bool:
+	if up_maxed(k) or coins() < up_cost(k):
+		return false
+	add_coins(-up_cost(k))
+	d["up"][k] = up(k) + 1
+	save()
+	return true
+
+
+func up_now(k: String) -> String:
+	var lv := up(k)
+	match k:
+		"atk":
+			return "피해 +%d%%" % (8 * lv)
+		"def":
+			return "막을 확률 %d%%" % (3 * lv)
+		"hp":
+			return "하트 칸 +%d" % lv
+		"coin":
+			return "코인 +%d%%" % (10 * lv)
+		"xp":
+			return "경험치 +%d%%" % (8 * lv)
+		"start":
+			return "시작 카드 %d장" % lv
+	return ""
+
+
+# ---------------------------------------------------------------- 장비
+
+func gear(slot: String) -> Dictionary:
+	return (d["gear"] as Dictionary).get(slot, {})
+
+
+func gear_value(slot: String) -> float:
+	var g := gear(slot)
+	if g.is_empty():
+		return 0.0
+	var s: Dictionary = SLOTS[slot]
+	return float(s["base"][int(g["rar"])]) + float(s["per"]) * int(g["lv"])
+
+
+func gear_text(slot: String) -> String:
+	var s: Dictionary = SLOTS[slot]
+	var g := gear(slot)
+	if g.is_empty():
+		return "%s   —   아직 없음" % s["name"]
+	return "%s   [%s] +%d   —   %s +%.1f%%" % [s["name"], RARITY[int(g["rar"])], int(g["lv"]), s["what"], gear_value(slot)]
+
+
+## 장비 뽑기. 결과를 알리는 글자를 돌려준다(보석이 모자라면 빈 글자).
+func pull_gear() -> String:
+	if gems() < PULL_COST:
+		return ""
+	add_gems(-PULL_COST)
+	var slot: String = SLOT_ORDER[randi() % SLOT_ORDER.size()]
+	var r := randf()
+	var rar := 0
+	var acc := 0.0
+	for i in RARITY_ODDS.size():
+		acc += float(RARITY_ODDS[i])
+		if r < acc:
+			rar = i
+			break
+	dex_add("gear:%s%d" % [slot, rar])
+	var g := gear(slot)
+	var text := ""
+	if g.is_empty() or rar > int(g["rar"]):
+		# 더 좋은 것이 나오면 갈아입는다(강화 단계는 이어받는다)
+		d["gear"][slot] = {"rar": rar, "lv": int(g.get("lv", 0))}
+		text = "[%s] %s 을(를) 얻어 바로 입었습니다!" % [RARITY[rar], SLOTS[slot]["name"]]
+	else:
+		# 같거나 낮은 것이 나오면 녹여서 지금 장비를 강화한다
+		g["lv"] = int(g["lv"]) + 1 + rar
+		text = "[%s] %s — 녹여서 지금 장비를 +%d 강화했습니다." % [RARITY[rar], SLOTS[slot]["name"], 1 + rar]
+		# 합성: +5 를 채우면 한 등급 위 장비로 합쳐진다
+		while int(g["lv"]) >= MERGE_AT and int(g["rar"]) < RARITY.size() - 1:
+			g["lv"] = int(g["lv"]) - MERGE_AT
+			g["rar"] = int(g["rar"]) + 1
+			dex_add("gear:%s%d" % [slot, int(g["rar"])])
+			text = "합성 성공!  %s 이(가) [%s] 등급이 되었습니다." % [SLOTS[slot]["name"], RARITY[int(g["rar"])]]
+		d["gear"][slot] = g
+	save()
+	return text
+
+
+# ---------------------------------------------------------------- 펫
+
+func pet_lv(k: String) -> int:
+	return int((d["pets"] as Dictionary).get(k, 0))
+
+
+func pet() -> String:
+	return str(d["pet"])
+
+
+func pull_pet() -> String:
+	if gems() < PULL_COST:
+		return ""
+	add_gems(-PULL_COST)
+	var k: String = PET_ORDER[randi() % PET_ORDER.size()]
+	dex_add("pet:" + k)
+	var lv := pet_lv(k)
+	var text := ""
+	if lv == 0:
+		d["pets"][k] = 1
+		text = "%s 을(를) 만났습니다!" % PETS[k]["name"]
+		if pet() == "":
+			d["pet"] = k
+	elif lv < PET_MAX:
+		d["pets"][k] = lv + 1
+		text = "%s 이(가) Lv %d 로 자랐습니다." % [PETS[k]["name"], lv + 1]
+	else:
+		add_coins(500.0)
+		text = "%s 은(는) 다 자랐습니다. 대신 코인 500을 받았습니다." % PETS[k]["name"]
+	save()
+	return text
+
+
+func set_pet(k: String) -> void:
+	if pet_lv(k) > 0:
+		d["pet"] = k
+		save()
+
+
+func pet_text(k: String) -> String:
+	var lv := pet_lv(k)
+	match k:
+		"deer":
+			return "눈덩이 피해의 %d%% 로 빠르게 던짐" % (50 + 10 * lv)
+		"snowman":
+			return "코인 +%d%% · 피해 %d%% 로 던짐" % [15 + 5 * lv, 30 + 6 * lv]
+		"gift":
+			return "%d초마다 하트 +1 · 피해 %d%% 로 던짐" % [42 - 3 * lv, 30 + 6 * lv]
+		"lantern":
+			return "경험치 +%d%% · 피해 %d%% 로 던짐" % [10 + 4 * lv, 30 + 6 * lv]
+	return ""
+
+
+# ---------------------------------------------------------------- 환생
+
+func best_reach() -> int:
+	return maxi(int(d["life_best"]), int(d["idle_stage"]))
+
+
+## 지금 환생하면 얻는 별. 5단계부터 받을 수 있다.
+func rebirth_gain() -> int:
+	return maxi(best_reach() - 3, 0) if best_reach() >= 5 else 0
+
+
+func rebirth() -> bool:
+	var n := rebirth_gain()
+	if n <= 0:
+		return false
+	d["stars"] = int(d["stars"]) + n
+	d["rebirths"] = int(d["rebirths"]) + 1
+	d["coins"] = 0.0
+	d["up"] = {}
+	d["life_best"] = 1
+	d["idle_stage"] = 1
+	add_gems(20)
+	save()
+	return true
+
+
+# ---------------------------------------------------------------- 시즌 패스
+
+func pass_tier() -> int:
+	return mini(int(float(d["pass_xp"]) / PASS_STEP), PASS_TIERS)
+
+
+## i 번째 칸(1부터)의 보상: [코인, 보석]
+func pass_reward(i: int, premium: bool) -> Array:
+	if premium:
+		return [150 * i, 10 + (20 if i % 5 == 0 else 0)]
+	return [60 * i, 5 if i % 2 == 0 else 0]
+
+
+func pass_waiting() -> int:
+	var n := pass_tier() - int(d["pass_free"])
+	if bool(d["pass_open"]):
+		n += pass_tier() - int(d["pass_prem"])
+	return n
+
+
+## 받을 수 있는 보상을 모두 받는다. [코인, 보석] 합계.
+func pass_claim() -> Array:
+	var c := 0
+	var g := 0
+	for i in range(int(d["pass_free"]) + 1, pass_tier() + 1):
+		var r := pass_reward(i, false)
+		c += int(r[0])
+		g += int(r[1])
+	d["pass_free"] = pass_tier()
+	if bool(d["pass_open"]):
+		for i in range(int(d["pass_prem"]) + 1, pass_tier() + 1):
+			var r := pass_reward(i, true)
+			c += int(r[0])
+			g += int(r[1])
+		d["pass_prem"] = pass_tier()
+	add_coins(float(c))
+	add_gems(g)
+	save()
+	return [c, g]
+
+
+func pass_unlock() -> bool:
+	if bool(d["pass_open"]) or gems() < PASS_PREMIUM_COST:
+		return false
+	add_gems(-PASS_PREMIUM_COST)
+	d["pass_open"] = true
+	save()
+	return true
+
+
+# ---------------------------------------------------------------- 게임에 미치는 값
+
+func atk() -> float:
+	return boost_mult("atk") * (1.0 + 0.08 * up("atk")) * (1.0 + 0.15 * int(d["stars"])) * (1.0 + gear_value("glove") / 100.0) \
+		* (1.0 + 0.01 * dex_count()) * (1.2 if skin() == "fire" else (1.1 if skin() == "shadow" else 1.0))
+
+
+func block() -> float:
+	return minf(0.03 * up("def") + gear_value("coat") / 100.0 + (0.06 if skin() == "ice" else 0.0), 0.5)
+
+
+func hearts_plus() -> int:
+	return up("hp")
+
+
+func speed() -> float:
+	return 1.0 + gear_value("boots") / 100.0 + (0.12 if skin() == "shadow" else 0.0)
+
+
+func coin_mult() -> float:
+	var m := boost_mult("coin") * (1.0 + 0.1 * up("coin")) * (1.0 + 0.1 * int(d["stars"]))
+	if pet_lv("snowman") > 0:
+		m *= 1.15 + 0.05 * pet_lv("snowman")
+	if skin() == "gold":
+		m *= 1.25
+	return m
+
+
+func xp_mult() -> float:
+	var m := 1.0 + 0.08 * up("xp")
+	if pet_lv("lantern") > 0:
+		m *= 1.1 + 0.04 * pet_lv("lantern")
+	return m
+
+
+## 방치형에서 자리를 비운 동안 번 코인(최대 8시간). 받은 뒤 시계를 지금으로 맞춘다.
+func take_offline() -> int:
+	var now := int(Time.get_unix_time_from_system())
+	var last := int(d["idle_time"])
+	d["idle_time"] = now
+	if last <= 0:
+		return 0
+	var mins := minf(float(now - last) / 60.0, 480.0)
+	if mins < 1.0:
+		return 0
+	var gain := int(mins * 12.0 * pow(float(int(d["idle_stage"])), 1.4) * coin_mult())
+	add_coins(float(gain))
+	return gain
+
+
+# ---------------------------------------------------------------- 스킨
+
+const SKINS := {
+	"base": {"name": "빨간 산타", "cost": 0, "tint": Color(1, 1, 1, 0.0), "desc": "기본 옷"},
+	"ice": {"name": "얼음 산타", "cost": 40, "tint": Color(0.35, 0.7, 1.0, 0.38), "desc": "막을 확률 +6%"},
+	"fire": {"name": "불꽃 산타", "cost": 80, "tint": Color(1.0, 0.3, 0.1, 0.38), "desc": "모든 피해 +20%"},
+	"gold": {"name": "황금 산타", "cost": 80, "tint": Color(1.0, 0.8, 0.15, 0.42), "desc": "얻는 코인 +25%"},
+	"shadow": {"name": "그림자 산타", "cost": 120, "tint": Color(0.15, 0.1, 0.3, 0.5), "desc": "이동 속도 +12%, 모든 피해 +10%"},
+}
+const SKIN_ORDER := ["base", "ice", "fire", "gold", "shadow"]
+
+
+func skin() -> String:
+	return str(d.get("skin", "base"))
+
+
+func has_skin(k: String) -> bool:
+	return k == "base" or (d.get("skins", []) as Array).has(k)
+
+
+## 가진 스킨이면 갈아입고, 없으면 보석으로 산다.
+func pick_skin(k: String) -> String:
+	if not has_skin(k):
+		var cost := int(SKINS[k]["cost"])
+		if gems() < cost:
+			return ""
+		add_gems(-cost)
+		var list: Array = d.get("skins", [])
+		list.append(k)
+		d["skins"] = list
+	d["skin"] = k
+	save()
+	return "%s 옷으로 갈아입었습니다." % SKINS[k]["name"]
+
+
+# ---------------------------------------------------------------- 랭킹(최고 점수로 오르는 등급)
+
+const RANKS := [
+	{"name": "눈송이", "score": 0, "coins": 0, "gems": 0},
+	{"name": "브론즈", "score": 3000, "coins": 300, "gems": 10},
+	{"name": "실버", "score": 10000, "coins": 800, "gems": 20},
+	{"name": "골드", "score": 30000, "coins": 2000, "gems": 30},
+	{"name": "플래티넘", "score": 80000, "coins": 5000, "gems": 50},
+	{"name": "다이아", "score": 200000, "coins": 12000, "gems": 80},
+	{"name": "전설의 산타", "score": 500000, "coins": 30000, "gems": 150},
+]
+
+
+func rank_of(best_score: int) -> int:
+	var r := 0
+	for i in RANKS.size():
+		if best_score >= int(RANKS[i]["score"]):
+			r = i
+	return r
+
+
+## 새로 오른 등급의 보상을 준다. [코인, 보석, 새 등급 번호(없으면 -1)]
+func rank_claim(best_score: int) -> Array:
+	var r := rank_of(best_score)
+	var had := int(d.get("rank_paid", 0))
+	if r <= had:
+		return [0, 0, -1]
+	var c := 0
+	var g := 0
+	for i in range(had + 1, r + 1):
+		c += int(RANKS[i]["coins"])
+		g += int(RANKS[i]["gems"])
+	d["rank_paid"] = r
+	add_coins(float(c))
+	add_gems(g)
+	save()
+	return [c, g, r]
+
+
+# ---------------------------------------------------------------- 도감
+
+const DEX := {
+	"foe:plain": "눈사람", "foe:hat": "모자 눈사람", "foe:runt": "꼬마 눈사람", "foe:brute": "덩치 눈사람",
+	"boss:0": "대왕 눈사람", "boss:1": "서리 마법사", "boss:2": "눈사태 대장",
+}
+const DEX_GROUPS := [["눈사람", "foe:"], ["보스", "boss:"], ["진화한 스킬", "evo:"], ["펫", "pet:"], ["장비", "gear:"]]
+const DEX_TOTAL := 7 + 13 + 4 + 12
+
+
+## 도감에 올린다(처음이면 true 와 함께 보석 3개). 올린 항목 하나마다 피해 +1%.
+func dex_add(key: String, n := 1) -> bool:
+	var book: Dictionary = d.get("dex", {})
+	var first := not book.has(key)
+	book[key] = int(book.get(key, 0)) + n
+	d["dex"] = book
+	if first:
+		add_gems(3)
+	return first
+
+
+func dex_count() -> int:
+	return (d.get("dex", {}) as Dictionary).size()
+
+
+func dex_n(key: String) -> int:
+	return int((d.get("dex", {}) as Dictionary).get(key, 0))
+
+
+# ---------------------------------------------------------------- 빠르기(게임 속도)
+
+const SPEED_COST := [0, 50, 120]   # ×1 은 기본, ×2 · ×3 을 여는 값(보석)
+
+
+func speed_max() -> int:
+	return clampi(int(d.get("speed_max", 1)), 1, 3)
+
+
+func speed_now() -> int:
+	return clampi(int(d.get("speed", 1)), 1, speed_max())
+
+
+func buy_speed() -> bool:
+	if speed_max() >= 3 or gems() < int(SPEED_COST[speed_max()]):
+		return false
+	add_gems(-int(SPEED_COST[speed_max()]))
+	d["speed_max"] = speed_max() + 1
+	d["speed"] = speed_max()
+	save()
+	return true
+
+
+# ---------------------------------------------------------------- 곱하기 부스트(보석, 환생해도 남는다)
+
+const BOOSTS := {
+	"atk": {"name": "공격력 곱하기", "what": "모든 피해"},
+	"rate": {"name": "공격 속도 곱하기", "what": "던지는 빠르기와 스킬 빠르기"},
+	"coin": {"name": "코인 곱하기", "what": "얻는 코인"},
+}
+const BOOST_ORDER := ["atk", "rate", "coin"]
+const BOOST_COST := [100, 200, 400, 800]   # ×2 · ×3 · ×4 · ×5 를 여는 값
+const RATE_MULT := [1.0, 1.5, 2.0, 2.5, 3.0]
+
+
+func boost(k: String) -> int:
+	return clampi(int((d.get("boost", {}) as Dictionary).get(k, 0)), 0, BOOST_COST.size())
+
+
+func boost_mult(k: String) -> float:
+	return float(RATE_MULT[boost(k)]) if k == "rate" else 1.0 + boost(k)
+
+
+func boost_next(k: String) -> float:
+	return float(RATE_MULT[boost(k) + 1]) if k == "rate" else 2.0 + boost(k)
+
+
+func buy_boost(k: String) -> bool:
+	if boost(k) >= BOOST_COST.size() or gems() < int(BOOST_COST[boost(k)]):
+		return false
+	add_gems(-int(BOOST_COST[boost(k)]))
+	var b: Dictionary = d.get("boost", {})
+	b[k] = boost(k) + 1
+	d["boost"] = b
+	save()
+	return true

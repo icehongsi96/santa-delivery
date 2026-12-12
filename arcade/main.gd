@@ -11,8 +11,8 @@ extends Node
 
 # music: 그 게임에서 흐르는 배경음악(assets/audio). bgm_ 로 시작하는 곡은 tools/make_music.gd 가 합성한 캐럴.
 const GAMES := [
-	{"id": "g01_snowball", "name": "눈싸움 대작전", "tag": "몰려오는 눈사람 군단을 눈덩이로 막아라",
-		"keys": "A/D 이동 · Space 눈덩이 던지기", "model": "snowman-hat", "music": "bgm_godrest.wav"},
+	{"id": "g01_snowball", "name": "눈싸움 대작전", "tag": "스킬을 모아 진화시키고, 코인으로 산타를 키워 보스를 막아라",
+		"keys": "A/D 이동 · W 점프 · Space 자동 발사 · 1 2 3 카드 · B 작업실 · V 방치형 · F 빠르기", "model": "snowman-hat", "music": "bgm_godrest.wav"},
 	{"id": "g02_catch", "name": "선물 받기", "tag": "하늘에서 떨어지는 선물을 자루에 담아라",
 		"keys": "A/D 이동 · Space 대시", "model": "present-a-round", "music": "bgm_deck.wav"},
 	{"id": "g03_runner", "name": "루돌프 달리기", "tag": "장애물을 피해 눈길을 끝없이 달려라",

@@ -1,0 +1,399 @@
+extends Control
+## 산타의 작업실: 강화 · 장비 · 펫 · 스킨 · 환생 · 시즌 패스 · 랭킹 · 도감.
+## B 로 열고 닫는다. Q / E 로 탭을 바꾸고, ↑ ↓ 로 고른 뒤 Space / Enter, 또는 마우스 클릭.
+
+const UI := preload("res://common/ui.gd")
+const TABS := ["강화", "장비", "펫", "스킨", "환생", "패스", "랭킹", "도감", "부스트"]
+const GOLD := Color(1.0, 0.84, 0.3)
+const ICE := Color(0.7, 0.9, 1.0)
+
+var g: Node          # 게임
+var m: RefCounted    # 성장 데이터(meta.gd)
+var font: Font
+var tab := 0
+var note := ""
+var arm_rebirth := false
+var money: Label
+var foot: Label
+var tab_box: HBoxContainer
+var rows: VBoxContainer
+var tab_btns: Array[Button] = []
+
+
+func setup(game: Node) -> void:
+	g = game
+	m = game.meta
+	font = game.font
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	visible = false
+	var dim := ColorRect.new()
+	dim.color = Color(0.01, 0.02, 0.08, 0.6)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(dim)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", UI.style(Color(0.04, 0.07, 0.2, 0.96), 22, Color(1.0, 0.84, 0.3, 0.7), 2, 22))
+	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	panel.custom_minimum_size = Vector2(980.0, 600.0)
+	panel.offset_left = -490.0
+	panel.offset_right = 490.0
+	panel.offset_top = -300.0
+	panel.offset_bottom = 300.0
+	add_child(panel)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	panel.add_child(col)
+	var head := HBoxContainer.new()
+	col.add_child(head)
+	var title := UI.label(font, 32, GOLD, 8)
+	title.text = "산타의 작업실"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	money = UI.label(font, 24, Color.WHITE, 6)
+	head.add_child(money)
+	tab_box = HBoxContainer.new()
+	tab_box.add_theme_constant_override("separation", 6)
+	col.add_child(tab_box)
+	for i in TABS.size():
+		var b := _button(str(TABS[i]), 20)
+		b.focus_mode = Control.FOCUS_NONE
+		b.pressed.connect(_set_tab.bind(i))
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tab_box.add_child(b)
+		tab_btns.append(b)
+	rows = VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 5)
+	rows.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(rows)
+	foot = UI.label(font, 19, ICE, 6)
+	foot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(foot)
+
+
+func _button(text: String, size: int) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.add_theme_font_override("font", font)
+	b.add_theme_font_size_override("font_size", size)
+	b.clip_text = true
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.add_theme_stylebox_override("normal", UI.style(Color(0.09, 0.13, 0.32, 0.95), 10, Color(1, 1, 1, 0.12), 1, 10))
+	b.add_theme_stylebox_override("hover", UI.style(Color(0.14, 0.2, 0.45, 0.98), 10, Color(1, 1, 1, 0.3), 1, 10))
+	b.add_theme_stylebox_override("focus", UI.style(Color(0.16, 0.24, 0.52, 0.98), 10, GOLD, 2, 10))
+	b.add_theme_stylebox_override("pressed", UI.style(Color(0.2, 0.3, 0.6, 1.0), 10, GOLD, 2, 10))
+	b.add_theme_stylebox_override("disabled", UI.style(Color(0.06, 0.08, 0.18, 0.8), 10, Color(1, 1, 1, 0.05), 1, 10))
+	b.add_theme_color_override("font_disabled_color", Color(0.62, 0.68, 0.8))
+	return b
+
+
+func open() -> void:
+	visible = true
+	note = ""
+	arm_rebirth = false
+	refresh()
+
+
+func close() -> void:
+	visible = false
+	var f := get_viewport().gui_get_focus_owner()
+	if f != null:
+		f.release_focus()
+
+
+func step_tab(dir: int) -> void:
+	_set_tab(posmod(tab + dir, TABS.size()))
+
+
+func _set_tab(i: int) -> void:
+	tab = i
+	note = ""
+	arm_rebirth = false
+	refresh()
+
+
+## 한 줄 추가. act 가 비어 있으면 읽기만 하는 줄.
+func _row(text: String, act := Callable(), on := true, color := Color.WHITE) -> void:
+	var b := _button(text, 20)
+	b.add_theme_color_override("font_color", color)
+	if act.is_valid() and on:
+		b.pressed.connect(act)
+	else:
+		b.disabled = true
+		b.focus_mode = Control.FOCUS_NONE
+		if act.is_valid():
+			b.add_theme_color_override("font_disabled_color", Color(0.5, 0.52, 0.6))
+		else:
+			b.add_theme_color_override("font_disabled_color", color.darkened(0.12))
+	rows.add_child(b)
+
+
+func refresh() -> void:
+	if not visible:
+		return
+	for c in rows.get_children():
+		rows.remove_child(c)
+		c.queue_free()
+	money.text = "코인 %d      보석 %d      환생 별 %d" % [m.coins(), m.gems(), int(m.d["stars"])]
+	for i in tab_btns.size():
+		tab_btns[i].add_theme_color_override("font_color", GOLD if i == tab else Color(0.8, 0.85, 0.95))
+		tab_btns[i].add_theme_stylebox_override("normal",
+			UI.style(Color(0.18, 0.26, 0.55, 1.0) if i == tab else Color(0.07, 0.1, 0.25, 0.95), 10, GOLD if i == tab else Color(1, 1, 1, 0.1), 2 if i == tab else 1, 8))
+	if m.pass_waiting() > 0:
+		tab_btns[5].text = "시즌 패스 ●"
+	else:
+		tab_btns[5].text = "시즌 패스"
+	match tab:
+		0:
+			_tab_up()
+		1:
+			_tab_gear()
+		2:
+			_tab_pet()
+		3:
+			_tab_skin()
+		4:
+			_tab_rebirth()
+		5:
+			_tab_pass()
+		6:
+			_tab_rank()
+		7:
+			_tab_dex()
+		8:
+			_tab_boost()
+	foot.text = note if note != "" else "Q / E 탭 바꾸기   ·   ↑ ↓ 고르기   ·   Space 사기   ·   B 닫기"
+	# 첫 번째로 누를 수 있는 줄에 초점을 둔다
+	for c in rows.get_children():
+		if c is Button and not c.disabled:
+			_focus.call_deferred(c)
+			break
+
+
+func _focus(c: Variant) -> void:
+	if is_instance_valid(c) and (c as Control).is_inside_tree() and visible:
+		(c as Control).grab_focus()
+
+
+func _say(text: String) -> void:
+	note = text
+	g.sfx("coin" if text != "" else "bad")
+	if text == "":
+		note = "코인이나 보석이 모자랍니다."
+	g._meta_changed()
+	refresh()
+
+
+# ---------------------------------------------------------------- 탭
+
+func _tab_up() -> void:
+	for k: String in m.UP_ORDER:
+		var u: Dictionary = m.UPS[k]
+		if m.up_maxed(k):
+			_row("%s  Lv %d   (%s)   —   끝까지 올렸습니다" % [u["name"], m.up(k), m.up_now(k)], Callable(), true, GOLD)
+		else:
+			_row("%s  Lv %d   (%s)      %s      코인 %d" % [u["name"], m.up(k), m.up_now(k), u["unit"], m.up_cost(k)],
+				_buy_up.bind(k), m.coins() >= m.up_cost(k))
+	if m.speed_max() >= 3:
+		_row("빠르기 ×3 까지 열었습니다   —   판을 하는 동안 F 로 바꿉니다", Callable(), true, GOLD)
+	else:
+		_row("빠르기 ×%d 열기      보석 %d      (판을 하는 동안 F 로 바꿉니다)" % [m.speed_max() + 1, int(m.SPEED_COST[m.speed_max()])],
+			_buy_speed, m.gems() >= int(m.SPEED_COST[m.speed_max()]), ICE)
+	if g.can_buy_card():
+		_row("스킬 카드 한 장 더  (이번 판만)      코인 %d" % g.card_cost(), _buy_card, m.coins() >= g.card_cost(), ICE)
+	else:
+		_row("스킬 카드 사기는 액션 버전에서 판을 하는 동안 열립니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+
+
+func _buy_up(k: String) -> void:
+	_say("%s 을(를) 올렸습니다." % m.UPS[k]["name"] if m.buy_up(k) else "")
+
+
+func _buy_speed() -> void:
+	_say("빠르기 ×%d 을(를) 열었습니다." % m.speed_max() if m.buy_speed() else "")
+	g._apply_speed()
+
+
+func _buy_card() -> void:
+	if g.buy_card():
+		g.sfx("coin")
+		g.toggle_shop()   # 닫으면 바로 카드가 뜬다
+	else:
+		_say("")
+
+
+func _tab_boost() -> void:
+	_row("보석으로 여는 곱하기 부스트입니다. 한 번 열면 환생해도 그대로 남습니다.", Callable(), true, GOLD)
+	for k: String in m.BOOST_ORDER:
+		var b: Dictionary = m.BOOSTS[k]
+		if m.boost(k) >= m.BOOST_COST.size():
+			_row("%s   ×%.1f   —   끝까지 열었습니다 (%s)" % [b["name"], m.boost_mult(k), b["what"]], Callable(), true, GOLD)
+		else:
+			var cost := int(m.BOOST_COST[m.boost(k)])
+			_row("%s   지금 ×%.1f  →  ×%.1f      (%s)      보석 %d" % [b["name"], m.boost_mult(k), m.boost_next(k), b["what"], cost],
+				_buy_boost.bind(k), m.gems() >= cost)
+	_row("보석은 보스 · 도감 · 시즌 패스 · 랭킹 보상 · 환생으로 얻습니다. 실제 돈으로 사는 기능은 없습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+
+
+func _buy_boost(k: String) -> void:
+	_say("%s 을(를) 한 단계 열었습니다." % m.BOOSTS[k]["name"] if m.buy_boost(k) else "")
+
+
+func _tab_gear() -> void:
+	_row("장비 뽑기      보석 %d      (일반 60%% · 희귀 27%% · 영웅 10%% · 전설 3%%)" % m.PULL_COST, _pull_gear, m.gems() >= m.PULL_COST, GOLD)
+	for s: String in m.SLOT_ORDER:
+		var gr: Dictionary = m.gear(s)
+		_row(m.gear_text(s), Callable(), true, Color.WHITE if gr.is_empty() else m.RARITY_COLOR[int(gr["rar"])])
+	_row("같은 장비가 또 나오면 녹여서 강화하고, +5 를 채우면 한 등급 위로 합성됩니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+
+
+func _pull_gear() -> void:
+	_say(m.pull_gear())
+
+
+func _tab_pet() -> void:
+	_row("펫 뽑기      보석 %d      (같은 펫이 또 나오면 레벨이 오릅니다)" % m.PULL_COST, _pull_pet, m.gems() >= m.PULL_COST, GOLD)
+	for k: String in m.PET_ORDER:
+		var p: Dictionary = m.PETS[k]
+		var lv: int = m.pet_lv(k)
+		if lv == 0:
+			_row("???   —   아직 만나지 못했습니다", Callable(), true, Color(0.6, 0.63, 0.72))
+		else:
+			_row("%s  Lv %d   —   %s" % [p["name"], lv, m.pet_text(k)], Callable(), true, Color.WHITE)
+	_row("만난 펫은 모두 분대가 되어 산타 옆에서 함께 싸웁니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+
+
+func _pull_pet() -> void:
+	_say(m.pull_pet())
+
+
+func _set_pet(k: String) -> void:
+	m.set_pet(k)
+	_say("%s 을(를) 데리고 갑니다." % m.PETS[k]["name"])
+
+
+func _tab_skin() -> void:
+	for k: String in m.SKIN_ORDER:
+		var s: Dictionary = m.SKINS[k]
+		var on: bool = m.skin() == k
+		var text := "%s   —   %s" % [s["name"], s["desc"]]
+		if on:
+			_row(text + "      ◀ 입고 있음", Callable(), true, GOLD)
+		elif m.has_skin(k):
+			_row(text + "      갈아입기", _pick_skin.bind(k))
+		else:
+			_row(text + "      보석 %d" % int(s["cost"]), _pick_skin.bind(k), m.gems() >= int(s["cost"]))
+
+
+func _pick_skin(k: String) -> void:
+	_say(m.pick_skin(k))
+
+
+func _tab_rebirth() -> void:
+	var n: int = m.rebirth_gain()
+	_row("환생 %d번   ·   환생 별 %d개   (별 하나마다 피해 +15%%, 코인 +10%%)" % [int(m.d["rebirths"]), int(m.d["stars"])], Callable(), true, GOLD)
+	_row("이번 생에서 가장 멀리 간 단계: %d단계" % m.best_reach(), Callable())
+	_row("환생하면 코인과 코인 강화, 단계 기록이 처음으로 돌아갑니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+	_row("보석 · 펫 · 장비 · 스킨 · 도감 · 시즌 패스는 그대로 남고, 보석 20개를 받습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+	if n <= 0:
+		_row("5단계까지 가면 환생할 수 있습니다.", Callable(), true, ICE)
+	elif arm_rebirth:
+		_row("정말 환생합니다 — 한 번 더 누르세요   (환생 별 +%d)" % n, _do_rebirth, true, Color(1.0, 0.5, 0.45))
+	else:
+		_row("환생하기   (환생 별 +%d)" % n, _arm, true, ICE)
+
+
+func _arm() -> void:
+	arm_rebirth = true
+	refresh()
+
+
+func _do_rebirth() -> void:
+	arm_rebirth = false
+	if m.rebirth():
+		g.sfx("win")
+		g.after_rebirth()
+
+
+func _tab_pass() -> void:
+	var tier: int = m.pass_tier()
+	var into := int(float(m.d["pass_xp"])) % int(m.PASS_STEP)
+	_row("%s 시즌   ·   %d / %d 칸   ·   다음 칸까지 %d / %d" % [str(m.d["season"]), tier, m.PASS_TIERS,
+		0 if tier >= m.PASS_TIERS else into, m.PASS_STEP], Callable(), true, GOLD)
+	_row("눈사람을 쓰러뜨리고 보스를 잡으면 패스 점수가 쌓입니다. 달이 바뀌면 새 시즌이 시작됩니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+	var wait: int = m.pass_waiting()
+	_row("보상 받기   (받을 보상 %d개)" % wait, _claim_pass, wait > 0, ICE)
+	if not bool(m.d["pass_open"]):
+		_row("프리미엄 줄 열기      보석 %d      (칸마다 코인과 보석을 더 받습니다)" % m.PASS_PREMIUM_COST, _open_pass, m.gems() >= m.PASS_PREMIUM_COST)
+	else:
+		_row("프리미엄 줄이 열려 있습니다.", Callable(), true, GOLD)
+	# 다음 칸 몇 개를 미리 보여 준다
+	for i in range(tier + 1, mini(tier + 4, m.PASS_TIERS) + 1):
+		var a: Array = m.pass_reward(i, false)
+		var b: Array = m.pass_reward(i, true)
+		_row("%d칸      무료: 코인 %d%s      프리미엄: 코인 %d · 보석 %d" % [i, a[0], (" · 보석 %d" % a[1]) if int(a[1]) > 0 else "", b[0], b[1]],
+			Callable(), true, Color(0.8, 0.84, 0.92))
+
+
+func _claim_pass() -> void:
+	var r: Array = m.pass_claim()
+	_say("코인 %d, 보석 %d 을(를) 받았습니다." % [r[0], r[1]])
+
+
+func _open_pass() -> void:
+	_say("프리미엄 줄을 열었습니다." if m.pass_unlock() else "")
+
+
+func _tab_rank() -> void:
+	var best: int = g.best_score()
+	var mine: int = m.rank_of(best)
+	_row("내 최고 점수 %d   ·   지금 등급: %s" % [best, m.RANKS[mine]["name"]], Callable(), true, GOLD)
+	for i in range(1, m.RANKS.size()):
+		var r: Dictionary = m.RANKS[i]
+		_row("%s   —   %d점      보상: 코인 %d · 보석 %d%s" % [r["name"], r["score"], r["coins"], r["gems"],
+			"      ✔ 받음" if i <= int(m.d.get("rank_paid", 0)) else ""], Callable(), true,
+			Color.WHITE if i <= mine else Color(0.62, 0.66, 0.76))
+	_row("등급 보상은 그 점수를 처음 넘긴 판이 끝날 때 자동으로 들어옵니다. (이 컴퓨터 안의 기록입니다)", Callable(), true, Color(0.7, 0.75, 0.85))
+
+
+func _tab_dex() -> void:
+	_row("도감 %d / %d   ·   올린 항목 하나마다 모든 피해 +1%%   (지금 +%d%%)" % [m.dex_count(), m.DEX_TOTAL, m.dex_count()], Callable(), true, GOLD)
+	var book: Dictionary = m.d.get("dex", {})
+	for grp: Array in m.DEX_GROUPS:
+		var names: PackedStringArray = []
+		var total := 0
+		match str(grp[1]):
+			"foe:", "boss:":
+				for key: String in m.DEX:
+					if key.begins_with(str(grp[1])):
+						total += 1
+						names.append("%s ×%d" % [m.DEX[key], int(book[key])] if book.has(key) else "???")
+			"evo:":
+				total = g.ORDER.size()
+				for k: String in g.ORDER:
+					if book.has("evo:" + k):
+						names.append(str(g.EVO[k][0]))
+			"pet:":
+				total = m.PET_ORDER.size()
+				for k: String in m.PET_ORDER:
+					if book.has("pet:" + k):
+						names.append(str(m.PETS[k]["name"]))
+			"gear:":
+				total = 12
+				for s: String in m.SLOT_ORDER:
+					for r in 4:
+						if book.has("gear:%s%d" % [s, r]):
+							names.append("%s %s" % [m.RARITY[r], m.SLOTS[s]["name"]])
+		var text := ", ".join(names) if names.size() > 0 else "아직 없음"
+		if text.length() > 62:
+			text = text.substr(0, 60) + "…"
+		_row("%s  (%d / %d)      %s" % [grp[0], _have(book, str(grp[1])), total, text], Callable())
+	_row("처음 올릴 때마다 보석 3개를 받습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+
+
+func _have(book: Dictionary, prefix: String) -> int:
+	var n := 0
+	for key: String in book:
+		if key.begins_with(prefix):
+			n += 1
+	return n
