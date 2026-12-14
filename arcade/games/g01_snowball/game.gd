@@ -2754,7 +2754,10 @@ func _begin_idle() -> void:
 		banner("자리를 비운 동안 코인 %d 을(를) 벌었습니다!" % got, GOLD, 4.0)
 	else:
 		banner("%d단계" % stage, ICE, 1.8)
-	hint("방치형 RPG 버전입니다. B 로 작업실을 열어 코인으로 산타를 키우세요.", 6.0)
+	if got > 0 and not meta.offline_owned():
+		hint("꺼 둔 동안은 벌던 속도의 절반만 쌓입니다. 작업실(B)의 '꺼도 진행'을 열면 켜 둔 것과 같은 속도로 법니다.", 8.0)
+	else:
+		hint("방치형 RPG 버전입니다. B 로 작업실을 열어 코인으로 산타를 키우세요.", 6.0)
 	_start_fire()
 
 

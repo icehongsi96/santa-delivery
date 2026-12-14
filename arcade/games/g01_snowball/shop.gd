@@ -296,6 +296,10 @@ func _tab_up() -> void:
 		_row("자동 강화 열기      보석 %d      (코인이 모이는 대로 가장 싼 강화부터 알아서 찍습니다)" % m.AUTO_COST, _buy_auto, m.gems() >= m.AUTO_COST, ICE)
 	else:
 		_row("자동 강화   —   지금 %s   (눌러서 바꾸기)" % ("켜짐" if m.auto_on() else "꺼짐"), _toggle_auto, true, GOLD if m.auto_on() else Color.WHITE)
+	if not m.offline_owned():
+		_row("꺼도 진행 열기      보석 %d      (방치형을 꺼 두어도 켜 둔 것과 같은 속도로 법니다. 없으면 절반만)" % m.OFFLINE_COST, _buy_offline, m.gems() >= m.OFFLINE_COST, ICE)
+	else:
+		_row("꺼도 진행   —   보유 중   (방치형을 꺼 두어도 켜 둔 것과 같은 속도로, 최대 %d시간)" % int(m.OFFLINE_MAX_H), Callable(), true, GOLD)
 	if g.can_buy_card():
 		_row("스킬 카드 한 장 더  (이번 판만)      코인 %d" % g.card_cost(), _buy_card, m.coins() >= g.card_cost(), ICE)
 	else:
@@ -308,6 +312,10 @@ func _buy_up(k: String) -> void:
 
 func _buy_auto() -> void:
 	_say("자동 강화를 열었습니다. 코인이 모이면 알아서 찍습니다." if m.buy_auto() else "")
+
+
+func _buy_offline() -> void:
+	_say("꺼도 진행을 열었습니다. 이제 방치형을 꺼 두어도 켜 둔 것과 같은 속도로 법니다." if m.buy_offline() else "")
 
 
 func _toggle_auto() -> void:

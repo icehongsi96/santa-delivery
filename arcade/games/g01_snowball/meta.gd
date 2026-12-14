@@ -417,10 +417,27 @@ func xp_mult() -> float:
 
 
 ## 자리를 비운 동안의 보상 = 마지막으로 켜 두었을 때 실제로 벌던 속도 × 이 값.
-## 1.0 = 꺼 두어도 켜 둔 것과 같은 속도로 번다(예전에는 0.5 였다).
+## 보석 상품 "꺼도 진행"이 있으면 OFFLINE_RATE(1.0 = 켜 둔 것과 같은 속도)로 최대 OFFLINE_MAX_H 시간, 시즌 패스 경험치도 같이.
+## 없으면 FREE_OFFLINE_RATE(절반)로 최대 FREE_OFFLINE_MAX_H 시간, 코인만.
 const OFFLINE_RATE := 1.0
-## 한 번에 쳐 주는 자리 비움 시간의 한도(시간)
 const OFFLINE_MAX_H := 24.0
+const FREE_OFFLINE_RATE := 0.5
+const FREE_OFFLINE_MAX_H := 8.0
+## "꺼도 진행" 상품의 값(보석). 한 번 사면 계속 쓴다.
+const OFFLINE_COST := 200
+
+
+func offline_owned() -> bool:
+	return bool(d.get("offline_owned", false))
+
+
+func buy_offline() -> bool:
+	if offline_owned() or gems() < OFFLINE_COST:
+		return false
+	add_gems(-OFFLINE_COST)
+	d["offline_owned"] = true
+	save()
+	return true
 
 
 ## 방치형으로 싸우는 동안 1분마다 불린다: 그동안 실제로 번 코인 속도(초당, 코인 배수 포함)와
@@ -432,8 +449,9 @@ func note_idle_rate(per_sec: float, pass_per_sec := 0.0) -> void:
 	d["idle_pps"] = pass_per_sec if old_p <= 0.0 else old_p * 0.7 + pass_per_sec * 0.3
 
 
-## 방치형에서 자리를 비운 동안 번 코인(최대 OFFLINE_MAX_H 시간). 받은 뒤 시계를 지금으로 맞춘다.
-## 기록된 속도가 있으면 그 속도 그대로(시즌 패스 경험치도 같이), 없으면(처음이거나 옛 저장) 예전 공식을 쓴다.
+## 방치형에서 자리를 비운 동안 번 코인. 받은 뒤 시계를 지금으로 맞춘다.
+## "꺼도 진행" 상품이 있으면 기록된 속도 그대로 최대 OFFLINE_MAX_H 시간(시즌 패스 경험치도 같이),
+## 없으면 그 절반으로 최대 FREE_OFFLINE_MAX_H 시간(코인만). 속도 기록이 없으면(처음이거나 옛 저장) 예전 공식을 쓴다.
 ## 이 게임은 싸움을 실시간으로 계산해서 비운 시간을 그대로 다시 돌릴 수는 없다. 그래서 단계는 그대로 두고 벌이만 쳐 준다.
 func take_offline() -> int:
 	var now := int(Time.get_unix_time_from_system())
@@ -441,15 +459,17 @@ func take_offline() -> int:
 	d["idle_time"] = now
 	if last <= 0:
 		return 0
-	var mins := minf(float(now - last) / 60.0, OFFLINE_MAX_H * 60.0)
+	var own := offline_owned()
+	var rate := OFFLINE_RATE if own else FREE_OFFLINE_RATE
+	var mins := minf(float(now - last) / 60.0, (OFFLINE_MAX_H if own else FREE_OFFLINE_MAX_H) * 60.0)
 	if mins < 1.0:
 		return 0
 	var cps := float(d.get("idle_cps", 0.0))
-	var gain := int(mins * 60.0 * cps * OFFLINE_RATE) if cps > 0.0 \
+	var gain := int(mins * 60.0 * cps * rate) if cps > 0.0 \
 		else int(mins * 12.0 * pow(float(int(d["idle_stage"])), 1.4) * coin_mult())
 	add_coins(float(gain))
-	if cps > 0.0:
-		add_pass(mins * 60.0 * float(d.get("idle_pps", 0.0)) * OFFLINE_RATE)
+	if own and cps > 0.0:
+		add_pass(mins * 60.0 * float(d.get("idle_pps", 0.0)) * rate)
 	return gain
 
 
