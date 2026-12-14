@@ -213,6 +213,8 @@ var skin_mat: StandardMaterial3D
 var retreats := 0
 var retreat_due := false
 var auto_up_t := 0.5
+var idle_earn := 0.0       # 방치형: 지난 1분 동안 번 코인(자리 비움 보상 속도를 재는 데 쓴다)
+var idle_rate_t := 0.0
 var hub_root: Node3D          # 대기 마을(제목 화면에서 걸어 다니는 곳)
 var hub_spots: Array[Dictionary] = []   # {pos, name, tab, label}
 var hub_z := HUB_START_Z
@@ -577,7 +579,8 @@ func _start_fire() -> void:
 	fire_on = true
 	cool = 0.0
 	sfx("power", 1.3, -5.0)
-	hint("A / D 로 움직여 눈사람 앞에 서세요. 눈덩이는 싸움터 끝까지 날아갑니다.", 5.0)
+	if not idle:   # 방치형은 산타가 알아서 움직이므로, 방금 띄운 방치형 안내를 덮지 않는다
+		hint("A / D 로 움직여 눈사람 앞에 서세요. 눈덩이는 싸움터 끝까지 날아갑니다.", 5.0)
 
 
 ## 보스의 공격에 맞았다.
@@ -2614,6 +2617,7 @@ func _repower() -> void:
 func _earn(coin: float, pass_xp: float) -> void:
 	var c := coin * meta.coin_mult()
 	run_coins += c
+	idle_earn += c
 	meta.add_coins(c)
 	meta.add_pass(pass_xp)
 
@@ -2709,6 +2713,12 @@ func _tick_meta(delta: float) -> void:
 			popup(Vector3(px, py + 5.0, PLAYER_Z), "자동 강화: %s" % got, GOLD, 60)
 			if shop.visible:
 				shop.refresh()
+	if idle and phase == Phase.PLAYING:
+		idle_rate_t += delta
+		if idle_rate_t >= 60.0:
+			meta.note_idle_rate(idle_earn / idle_rate_t)
+			idle_earn = 0.0
+			idle_rate_t = 0.0
 	save_t += delta
 	if save_t >= 15.0:
 		save_t = 0.0

@@ -324,6 +324,7 @@ func rebirth() -> bool:
 	d["up"] = {}
 	d["life_best"] = 1
 	d["idle_stage"] = 1
+	d["idle_cps"] = 0.0   # 환생하면 벌이가 처음으로 돌아가므로 속도 기록도 지운다
 	add_gems(20)
 	save()
 	return true
@@ -414,7 +415,18 @@ func xp_mult() -> float:
 	return m
 
 
+## 자리를 비운 동안의 보상 = 마지막으로 켜 두었을 때 실제로 벌던 코인 속도 × 이 값(레퍼런스 게임들은 대개 절반 안팎)
+const OFFLINE_RATE := 0.5
+
+
+## 방치형으로 싸우는 동안 1분마다 불린다: 그동안 실제로 번 코인 속도(초당, 코인 배수 포함)를 기억해 둔다.
+func note_idle_rate(per_sec: float) -> void:
+	var old := float(d.get("idle_cps", 0.0))
+	d["idle_cps"] = per_sec if old <= 0.0 else old * 0.7 + per_sec * 0.3
+
+
 ## 방치형에서 자리를 비운 동안 번 코인(최대 8시간). 받은 뒤 시계를 지금으로 맞춘다.
+## 기록된 속도가 있으면 그 절반, 없으면(처음이거나 옛 저장) 예전 공식을 쓴다.
 func take_offline() -> int:
 	var now := int(Time.get_unix_time_from_system())
 	var last := int(d["idle_time"])
@@ -424,7 +436,9 @@ func take_offline() -> int:
 	var mins := minf(float(now - last) / 60.0, 480.0)
 	if mins < 1.0:
 		return 0
-	var gain := int(mins * 12.0 * pow(float(int(d["idle_stage"])), 1.4) * coin_mult())
+	var cps := float(d.get("idle_cps", 0.0))
+	var gain := int(mins * 60.0 * cps * OFFLINE_RATE) if cps > 0.0 \
+		else int(mins * 12.0 * pow(float(int(d["idle_stage"])), 1.4) * coin_mult())
 	add_coins(float(gain))
 	return gain
 
