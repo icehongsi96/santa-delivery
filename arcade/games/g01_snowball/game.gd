@@ -214,6 +214,7 @@ var retreats := 0
 var retreat_due := false
 var auto_up_t := 0.5
 var idle_earn := 0.0       # 방치형: 지난 1분 동안 번 코인(자리 비움 보상 속도를 재는 데 쓴다)
+var idle_pass := 0.0       # 방치형: 지난 1분 동안 번 시즌 패스 경험치
 var idle_rate_t := 0.0
 var hub_root: Node3D          # 대기 마을(제목 화면에서 걸어 다니는 곳)
 var hub_spots: Array[Dictionary] = []   # {pos, name, tab, label}
@@ -2618,6 +2619,7 @@ func _earn(coin: float, pass_xp: float) -> void:
 	var c := coin * meta.coin_mult()
 	run_coins += c
 	idle_earn += c
+	idle_pass += pass_xp
 	meta.add_coins(c)
 	meta.add_pass(pass_xp)
 
@@ -2716,8 +2718,9 @@ func _tick_meta(delta: float) -> void:
 	if idle and phase == Phase.PLAYING:
 		idle_rate_t += delta
 		if idle_rate_t >= 60.0:
-			meta.note_idle_rate(idle_earn / idle_rate_t)
+			meta.note_idle_rate(idle_earn / idle_rate_t, idle_pass / idle_rate_t)
 			idle_earn = 0.0
+			idle_pass = 0.0
 			idle_rate_t = 0.0
 	save_t += delta
 	if save_t >= 15.0:
