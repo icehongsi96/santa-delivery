@@ -244,7 +244,7 @@ func _tab_lobby() -> void:
 	else:
 		_row("싸우는 중입니다.  B 로 돌아갑니다.", Callable(), true, GOLD)
 	var best: int = g.best_score()
-	_row("최고 기록 %d   ·   등급 %s   ·   가장 멀리 간 단계 %d   ·   환생 %d번" % [best, m.RANKS[m.rank_of(best)]["name"], m.best_reach(), int(m.d["rebirths"])], Callable())
+	_row("최고 기록 %d   ·   등급 %s   ·   가장 멀리 간 단계 %d   ·   환생 %d번" % [best, m.RANKS[m.rank_of(best)]["name"], m.best_stage(), int(m.d["rebirths"])], Callable())
 	_row("능력치      공격 ×%s  ·  공격 속도 ×%.1f  ·  코인 ×%s  ·  막을 확률 %d%%  ·  이동 ×%.2f" % [_times(m.atk()), m.boost_mult("rate"), _times(m.coin_mult()), roundi(m.block() * 100.0), m.speed()], Callable(), true, GOLD)
 	for s: String in m.SLOT_ORDER:
 		var gr: Dictionary = m.gear(s)
@@ -452,7 +452,11 @@ func _pick_skin(k: String) -> void:
 func _tab_rebirth() -> void:
 	var n: int = m.rebirth_gain()
 	_row("환생 %d번   ·   환생 별 %d개   (별 하나마다 피해 +15%%, 코인 +10%%)" % [int(m.d["rebirths"]), int(m.d["stars"])], Callable(), true, GOLD)
-	_row("이번 생에서 가장 멀리 간 단계: %d단계" % m.best_reach(), Callable())
+	if m.best_stage() > m.Stages.DEEP_FROM:
+		_row("이번 생에서 가장 멀리 간 단계: %d단계   (깊이 %d · %d단계 뒤로는 %d단계마다 깊이 1 · 환생 별은 깊이로 셉니다)" % [m.best_stage(), m.best_reach(),
+			m.Stages.DEEP_FROM, roundi(1.0 / m.Stages.DEEP_RATE)], Callable())
+	else:
+		_row("이번 생에서 가장 멀리 간 단계: %d단계" % m.best_stage(), Callable())
 	_row("환생하면 코인과 코인 강화, 단계 기록이 처음으로 돌아갑니다.", Callable(), true, Color(0.7, 0.75, 0.85))
 	_row("보석 · 펫 · 장비 · 스킨 · 부스트 · 도감 · 시즌 패스는 그대로 남고, 보석 20개를 받습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
 	if n <= 0:
@@ -518,8 +522,9 @@ func _tab_rank() -> void:
 
 func _tab_dex() -> void:
 	var extra: int = m.dex_extra()   # 끝없는 등급의 장비 · 새 세대 펫은 전체 수가 없어서 찾은 만큼만 센다
-	_row("도감 %d / %d%s   ·   올린 항목 하나마다 모든 피해 +1%%   (지금 +%d%%)" % [m.dex_count() - extra, m.DEX_TOTAL,
-		("  +  끝없는 등급 %d" % extra) if extra > 0 else "", m.dex_count()], Callable(), true, GOLD)
+	var zgen: int = m.dex_gen()      # 끝없는 스테이지의 눈사람 무리 · 구역 보스도 찾은 만큼만 센다
+	_row("도감 %d / %d%s%s   ·   올린 항목 하나마다 모든 피해 +1%%   (지금 +%d%%)" % [m.dex_count() - extra - zgen, m.DEX_TOTAL,
+		("  +  끝없는 등급 %d" % extra) if extra > 0 else "", ("  +  구역 %d" % zgen) if zgen > 0 else "", m.dex_count()], Callable(), true, GOLD)
 	var book: Dictionary = m.d.get("dex", {})
 	for grp: Array in m.DEX_GROUPS:
 		var names: PackedStringArray = []
@@ -554,7 +559,11 @@ func _tab_dex() -> void:
 		if text.length() > 44:
 			text = text.substr(0, 42) + "…"
 		_row("%s  (%d / %d)      %s" % [grp[0], _have(book, str(grp[1])), total, text], Callable())
-	_row("처음 올릴 때마다 보석 3개를 받습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+	var zs := int(m.d.get("zone_seen", 0))
+	if zs > 0:
+		_row("구역의 눈사람 무리  (%d)   ·   구역 보스  (%d)      마지막: %s" % [zs, int(m.d.get("gen_boss", 0)),
+			m.Stages.theme(zs - 1)["name"]], Callable())
+	_row("처음 올릴 때마다 보석 3개를 받습니다. (구역의 무리와 구역 보스는 보석 없이 피해만 오릅니다)", Callable(), true, Color(0.7, 0.75, 0.85))
 
 
 ## 배수를 짧게 적는다. 끝없는 등급에서는 수가 아주 커지므로 만 배부터는 줄여 쓴다.

@@ -38,6 +38,7 @@ const MERGE_AT := 5   # 강화 +5 를 채우면 한 등급 위로 합성된다
 # 끝없는 등급: 전설 다음에도 등급이 끝없이 이어진다(이름 · 색 · 그림은 endless.gd 가 등급 번호로 만들어 낸다).
 # 저장에는 예전처럼 등급 번호(rar: 0 = 일반 … 3 = 전설, 4 부터가 새 등급)와 강화 단계(lv)만 들어간다.
 const Endless := preload("res://games/g01_snowball/endless.gd")
+const Stages := preload("res://games/g01_snowball/stages.gd")
 const CHAPTER := 4          # 뽑기 한 "장"에 들어가는 등급 수. 세 장비가 모두 그 장을 넘으면 다음 장이 열린다
 const PULL_GROW := 1.4      # 장이 넘어갈 때마다 장비 뽑기 값에 곱해지는 값
 const GLOVE_GROW := 1.55    # 전설 다음부터 한 등급마다 장갑 공격력에 곱해지는 값
@@ -109,6 +110,12 @@ func _defaults() -> void:
 	_fill("gear", {})
 	_fill("mode", "action")
 	_fill("idle_stage", 1)
+	# 끝없는 스테이지가 생기기 전의 저장: 10단계 뒤의 단계를 새 번호로 옮긴다(예전 한 단계 = 새 1 / DEEP_RATE 단계). 한 번만 한다.
+	if not d.has("stage_ver"):
+		d["idle_stage"] = Stages.from_old(int(d["idle_stage"]))
+		d["stage_ver"] = 1
+	_fill("zone_seen", 0)      # 지금까지 본 구역 수(끝없는 스테이지의 눈사람 무리)
+	_fill("gen_boss", 0)       # 지금까지 쓰러뜨린 구역 보스 수
 	_fill("idle_time", 0)
 	_fill("season", "")
 	_fill("pass_xp", 0.0)
@@ -564,7 +571,13 @@ func pet_text(k: String) -> String:
 
 # ---------------------------------------------------------------- 환생
 
+## 가장 멀리 간 깊이. 방치형의 10단계 뒤로는 여러 단계가 예전 한 단계라서(stages.gd), 환생 별은 단계 번호가 아니라 깊이로 센다.
 func best_reach() -> int:
+	return maxi(int(d["life_best"]), Stages.depth_int(int(d["idle_stage"])))
+
+
+## 화면에 적는 가장 멀리 간 단계 번호.
+func best_stage() -> int:
 	return maxi(int(d["life_best"]), int(d["idle_stage"]))
 
 
@@ -726,7 +739,7 @@ func take_offline() -> int:
 		return 0
 	var cps := float(d.get("idle_cps", 0.0))
 	var gain := int(mins * 60.0 * cps * rate) if cps > 0.0 \
-		else int(mins * 12.0 * pow(float(int(d["idle_stage"])), 1.4) * coin_mult())
+		else int(mins * 12.0 * pow(Stages.depth(int(d["idle_stage"])), 1.4) * coin_mult())
 	add_coins(float(gain))
 	if own and cps > 0.0:
 		add_pass(mins * 60.0 * float(d.get("idle_pps", 0.0)) * rate)
@@ -829,7 +842,29 @@ func dex_add(key: String, n := 1) -> bool:
 
 
 func dex_count() -> int:
-	return (d.get("dex", {}) as Dictionary).size()
+	return (d.get("dex", {}) as Dictionary).size() + dex_gen()
+
+
+## 끝없는 스테이지에서 본 눈사람 무리와 쓰러뜨린 구역 보스의 수. 전체 수가 없어서 찾은 만큼만 센다.
+## 하나마다 피해 +1% 는 같지만 보석은 주지 않는다(몇천 개가 나오므로).
+func dex_gen() -> int:
+	return int(d.get("zone_seen", 0)) + int(d.get("gen_boss", 0))
+
+
+## z 번째 구역의 무리를 봤다. 처음 본 구역이면 true.
+func zone_seen(z: int) -> bool:
+	if z + 1 <= int(d.get("zone_seen", 0)):
+		return false
+	d["zone_seen"] = z + 1
+	return true
+
+
+## z 번째 구역의 보스를 쓰러뜨렸다. 처음이면 true.
+func gen_boss(z: int) -> bool:
+	if z + 1 <= int(d.get("gen_boss", 0)):
+		return false
+	d["gen_boss"] = z + 1
+	return true
 
 
 ## 도감에 올린 것 가운데 끝없는 등급의 장비(전설 위)와 새 세대 펫의 수.

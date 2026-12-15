@@ -17,6 +17,13 @@ const BASE_LIVES := 5
 const JUMP_V := 14.7       # 뛰는 힘: 꼭대기 약 3.6, 떠 있는 시간 약 1초
 const GRAVITY := 30.0
 const SAFE_Y := 1.5        # 이보다 높이 떠 있으면 바닥을 훑는 공격을 넘는다
+# ---- 방치형에서 직접 조작. 자동으로 싸우는 것은 그대로 두고 그 위에 얹는다(세기는 여기서 고친다)
+const HAND_TAP := 0.4          # 직접 던지기: 쉬지 않고 누르면 자동으로 던지는 눈덩이 피해의 이만큼이 더해진다
+const HAND_TAP_CD := 0.3       # 직접 던지기를 다시 쓸 수 있을 때까지(초)
+const HAND_FERVOR := 1.5       # 기합: 켜져 있는 동안 모든 피해 배수
+const HAND_FERVOR_SECS := 4.0  # 기합이 이어지는 시간
+const HAND_FERVOR_CD := 12.0   # 기합을 다시 쓸 수 있을 때까지
+const HAND_MOVE_HOLD := 1.5    # A / D 로 움직인 뒤 이만큼은 산타가 제멋대로 움직이지 않는다
 const CARD_LOCK := 0.45    # 카드가 뜬 뒤 입력을 받기까지(연타하다 잘못 고르지 않게)
 const BAR_W := 620.0       # 보스 체력 막대 너비
 const HOT := Color(1.0, 0.25, 0.2)    # 비켜야 하는 공격 표시
@@ -89,6 +96,7 @@ const EVO := {
 }
 const Meta := preload("res://games/g01_snowball/meta.gd")
 const Shop := preload("res://games/g01_snowball/shop.gd")
+const Stages := preload("res://games/g01_snowball/stages.gd")
 const HUB_START_Z := -5.0   # 대기 마을에서 산타가 처음 서는 자리(출격 썰매 바로 앞)
 const BOSS_WALK := 0.4      # 보스가 방어선으로 걸어오는 빠르기(멈춘 자리에서 약 45초)
 const WALL_GROWTH := 1.35   # 4단계부터 단계마다 체력이 이만큼씩 더 곱해진다(1.0 이면 벽 없음)
@@ -104,6 +112,7 @@ const BOT_WANT := ["multi", "rapid", "big", "icicle", "star", "pierce", "bomb", 
 
 class Foe:
 	var node: Node3D
+	var crest: Node3D        # 머리 위 꾸밈(모자가 날아가면 같이 내려앉는다)
 	var body: Node3D
 	var kind := "plain"      # plain · hat · runt · brute · boss
 	var hp := 10.0
@@ -131,6 +140,7 @@ class Ball:
 	var r := 0.42
 	var knock := 6.0
 	var pierce := 0
+	var hand := false            # 직접 던진 눈덩이
 	var seen: Array[Foe] = []    # 뚫고 지나간 눈사람(두 번 맞지 않게)
 
 
@@ -234,6 +244,23 @@ var warned := false
 var kills := 0
 var bosses_down := 0
 var lost := {"breach": 0, "hit": 0}   # 하트를 잃은 까닭
+# ---- 끝없는 스테이지(방치형)
+var theme := {}            # 지금 구역의 눈사람 무리(예전 단계에서는 비어 있다)
+var theme_mats := {}       # 속성마다 한 번만 만드는 재질
+var m_spike: CylinderMesh
+# ---- 직접 조작(방치형)
+var hand_cd := 0.0         # 직접 던지기를 다시 쓸 때까지
+var fervor_t := 0.0        # 기합이 남은 시간
+var fervor_cd := 0.0       # 기합을 다시 쓸 때까지
+var hand_hold := 0.0       # 손으로 움직이는 중(남은 시간)
+var hand_axis := 0.0       # 검증용: 키 대신 좌우 입력을 넣는다
+var hand_taps := 0
+var hand_mat: StandardMaterial3D
+var hand_pill: PanelContainer
+var hand_text: Label
+var dmg_sum := 0.0         # 준 피해의 합(자동과 직접 조작을 견줄 때 쓴다)
+var dmg_hand := 0.0        # 그 가운데 직접 조작으로 더해진 몫(직접 던진 눈덩이 + 기합이 얹은 만큼)
+var hit_by_hand := false   # 지금 들어가는 피해가 직접 던진 눈덩이의 것인지
 var spawn_t := 1.0
 var rush_t := 8.0
 var gift_t := 24.0
@@ -426,6 +453,9 @@ func _tick(delta: float) -> void:
 	if idle and not auto:
 		_auto_play(delta)
 	play_t += delta
+	hand_cd = maxf(hand_cd - delta, 0.0)
+	fervor_t = maxf(fervor_t - delta, 0.0)
+	fervor_cd = maxf(fervor_cd - delta, 0.0)
 	_tick_meta(delta)
 	_move_player(delta)
 	_tick_skills(delta)
@@ -465,6 +495,7 @@ func _idle(delta: float) -> void:
 	chips.visible = playing
 	prompt.visible = playing and not fire_on and not choosing
 	prompt.modulate.a = 0.86 + 0.14 * sin(clock * 5.0)
+	hand_pill.visible = playing and idle and not choosing
 	boss_ui.visible = playing and boss != null
 	if card_layer.visible and not playing:
 		card_layer.visible = false
@@ -502,7 +533,8 @@ func _idle(delta: float) -> void:
 
 func _input_game(event: InputEvent) -> void:
 	if idle:
-		return   # 방치형에서는 산타가 알아서 싸운다
+		_input_hand(event)   # 방치형에서는 산타가 알아서 싸우고, 직접 누르면 거들 수 있다
+		return
 	if event is InputEventMouseButton:
 		# 카드는 카드가 직접 클릭을 받는다. 그 밖의 클릭은 Space 와 같다.
 		return
@@ -548,6 +580,14 @@ func set_paused(on: bool) -> void:
 
 func _move_player(delta: float) -> void:
 	var ax := bot_x if (auto or idle) else axis_x()
+	if idle:
+		# 방치형에서도 A / D 를 누르면 그동안은 손으로 움직인다
+		var hx := clampf((0.0 if auto else axis_x()) + hand_axis, -1.0, 1.0)
+		if hx != 0.0:
+			hand_hold = HAND_MOVE_HOLD
+		if hand_hold > 0.0:
+			hand_hold -= delta
+			ax = hx
 	var top := 13.0 * (1.0 + 0.15 * _lv("boots") + (0.0 if _ev("boots") == 0 else 0.2 + 0.05 * mini(_ev("boots"), 6))) * meta.speed()
 	pvx = lerpf(pvx, ax * top, minf(delta * 12.0, 1.0))
 	px = clampf(px + pvx * delta, -FIELD_X, FIELD_X)
@@ -785,7 +825,7 @@ func _tick_skills(delta: float) -> void:
 		timers[k] = left
 
 
-func _throw() -> void:
+func _throw(mult := 1.0, by_hand := false) -> void:
 	var n := 1 + _lv("multi")
 	if _ev("multi") > 0:
 		@warning_ignore("integer_division")
@@ -796,13 +836,14 @@ func _throw() -> void:
 	for i in n:
 		var a := (i - (n - 1) * 0.5) * 0.13
 		var b := Ball.new()
-		b.node = _mi(m_ball, ball_mat, from)
+		b.node = _mi(m_ball, hand_mat if by_hand else ball_mat, from)
 		b.node.scale = Vector3.ONE * (r / 0.42)
 		b.node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		var halo := _mi(m_halo, halo_mat, Vector3.ZERO, b.node)   # 멀리서도 보이게 은은한 빛
 		halo.scale = Vector3.ONE * 1.7
 		b.vel = Vector3(sin(a) * BALL_SPEED, 1.2, -cos(a) * BALL_SPEED)
-		b.dmg = _ball_dmg(big)
+		b.dmg = _ball_dmg(big) * mult
+		b.hand = by_hand
 		b.r = r
 		b.knock = 6.0 + 2.0 * big
 		b.pierce = 99 if _ev("pierce") > 0 else _lv("pierce")
@@ -977,7 +1018,9 @@ func _move_balls(delta: float) -> void:
 			var fp := f.node.position
 			var reach := f.r + b.r - 0.42
 			if absf(p.x - fp.x) < reach and absf(p.z - fp.z) < reach and p.y < f.r * 2.4 + 0.5:
+				hit_by_hand = b.hand
 				_damage(f, b.dmg, p, b.knock)
+				hit_by_hand = false
 				if b.pierce > 0:
 					b.pierce -= 1
 					b.seen.append(f)
@@ -1101,6 +1144,15 @@ func _damage(f: Foe, amount: float, at: Vector3, knock := 0.0) -> void:
 		boss_flash = 0.12
 	else:
 		f.kb = maxf(f.kb, knock * (0.4 if f.kind == "brute" else 1.0))
+	var plain := amount
+	if fervor_t > 0.0:
+		amount *= HAND_FERVOR
+	var dealt := minf(amount, f.hp)
+	dmg_sum += dealt
+	if hit_by_hand:
+		dmg_hand += dealt
+	elif amount > plain:
+		dmg_hand += dealt * (1.0 - plain / amount)
 	f.hp -= amount
 	_puff(at, WHITE, 5, 4.0)
 	if f.hp <= 0.0:
@@ -1120,7 +1172,7 @@ func _kill(f: Foe) -> void:
 		return
 	kills += 1
 	var fn := f.node
-	var pts := roundi(f.pts * (1.0 + 0.25 * (stage - 1)))
+	var pts := roundi(f.pts * (1.0 + 0.25 * (_d() - 1.0)))
 	_earn(pts * 0.1, 2.0 if f.kind == "brute" else 0.5)
 	if meta.dex_add("foe:" + f.kind):
 		hint("도감에 올렸습니다: %s  (보석 +3)" % meta.DEX["foe:" + f.kind], 3.0)
@@ -1177,6 +1229,8 @@ func _cache_meshes(f: Foe) -> void:
 ## 모자가 날아가고 맨 눈사람이 된다.
 func _drop_hat(f: Foe) -> void:
 	f.hatted = false
+	if f.crest != null:
+		f.crest.position.y -= 0.2
 	f.body.queue_free()
 	f.body = model(f.node, "snowman", Vector3.ZERO, 0.0, f.size)
 	_cache_meshes(f)
@@ -1189,22 +1243,27 @@ func _drop_hat(f: Foe) -> void:
 func _tick_spawns(delta: float) -> void:
 	if boss == null:
 		stage_t += delta
-		if not warned and stage_t >= _stage_secs() - 4.0:
-			warned = true
-			hint("곧 보스가 나타납니다!", 3.5)
-		if stage_t >= _stage_secs():
-			_spawn_boss()
+		if idle and not Stages.is_boss(stage):
+			# 구역 안의 단계: 시간이 차면 보스 없이 다음 단계로 넘어간다
+			if stage_t >= _stage_secs():
+				_next_stage()
+		else:
+			if not warned and stage_t >= _stage_secs() - 4.0:
+				warned = true
+				hint("곧 보스가 나타납니다!", 3.5)
+			if stage_t >= _stage_secs():
+				_spawn_boss()
 	spawn_t -= delta * (0.6 if boss != null else 1.0)   # 보스와 싸우는 동안은 덜 온다
 	# 빨리 쓰러뜨려 싸움터가 비면 기다리지 않고 곧바로 다음 눈사람이 나온다
 	var alive := 0
 	for f in foes:
 		if not f.dead and f != boss:
 			alive += 1
-	if alive < 3 + stage:
+	if alive < 3 + _di():
 		spawn_t = minf(spawn_t, 0.12)
 	if spawn_t <= 0.0:
 		# 단계가 오를수록, 한 단계 안에서도 뒤로 갈수록 촘촘히 온다
-		var gap := maxf(0.2, pow(0.8, stage - 1)) * lerpf(1.0, 0.7, clampf(stage_t / _stage_secs(), 0.0, 1.0))
+		var gap := maxf(0.2, pow(0.8, _d() - 1.0)) * lerpf(1.0, 0.7, _stage_frac())
 		spawn_t = gap * randf_range(0.8, 1.2)
 		_spawn_foe(_roll_kind(), Vector3(randf_range(-FIELD_X + 1.0, FIELD_X - 1.0), 0.0, SPAWN_Z))
 	# 2단계부터는 가끔 대열을 지어 한꺼번에 몰려온다
@@ -1221,7 +1280,7 @@ func _tick_spawns(delta: float) -> void:
 
 ## 대열을 지어 몰려오는 눈사람들. 같은 빠르기로 흐트러지지 않고 온다.
 func _spawn_rush() -> void:
-	var n := mini(4 + stage, 9)
+	var n := mini(4 + _di(), 9)
 	var group: Array[Foe] = []
 	match randi() % 3:
 		0:   # 가로 한 줄: 한꺼번에 울타리에 닿는다
@@ -1249,9 +1308,14 @@ func _spawn_rush() -> void:
 
 func _roll_kind() -> String:
 	var r := randf()
-	var brute := clampf(0.04 * (stage - 2), 0.0, 0.14)
-	var runt := clampf(0.1 * (stage - 1), 0.0, 0.3)
-	var hat := clampf(0.16 + 0.06 * (stage - 1), 0.0, 0.4)
+	var brute := clampf(0.04 * (_d() - 2.0), 0.0, 0.14)
+	var runt := clampf(0.1 * (_d() - 1.0), 0.0, 0.3)
+	var hat := clampf(0.16 + 0.06 * (_d() - 1.0), 0.0, 0.4)
+	if not theme.is_empty():
+		# 구역의 무리마다 짜임이 조금씩 다르다
+		brute += float(theme["brute"])
+		runt += float(theme["runt"])
+		hat += float(theme["hat"])
 	if r < brute:
 		return "brute"
 	if r < brute + runt:
@@ -1271,14 +1335,14 @@ func _foe_slow() -> float:
 
 
 func _hp_mult() -> float:
-	var s := float(stage - 1)
+	var s := _d() - 1.0
 	return (1.0 + 0.6 * s + 0.18 * s * s) * _wall()
 
 
 ## 4단계부터 눈사람이 가파르게 단단해진다. 카드만으로는 버겁고,
 ## 작업실의 강화와 보석 부스트(공격력 · 공격 속도 곱하기)가 있어야 시원하게 뚫린다.
 func _wall() -> float:
-	return pow(WALL_GROWTH, maxf(0.0, float(stage - 3)))
+	return pow(WALL_GROWTH, maxf(0.0, _d() - 3.0))
 
 
 func _spawn_foe(kind: String, at: Vector3) -> Foe:
@@ -1320,9 +1384,11 @@ func _spawn_foe(kind: String, at: Vector3) -> Foe:
 			f.speed = randf_range(3.2, 4.2)
 	f.hp *= _hp_mult()
 	f.hp_max = f.hp
-	f.speed *= minf(1.0 + 0.06 * (stage - 1), 1.6)
+	f.speed *= minf(1.0 + 0.06 * (_d() - 1.0), 1.6)
 	f.body = model(n, mesh_name, Vector3.ZERO, 0.0, f.size)
 	_cache_meshes(f)
+	if not theme.is_empty():
+		_dress_foe(f)
 	if f.tint != null:
 		_overlay(f)
 	foes.append(f)
@@ -1330,7 +1396,7 @@ func _spawn_foe(kind: String, at: Vector3) -> Foe:
 
 
 func _move_foes(delta: float) -> void:
-	var sway := 0.5 + 0.35 * minf(stage - 1, 5.0)   # 단계가 오를수록 좌우로 더 크게 흔들리며 온다
+	var sway := 0.5 + 0.35 * minf(_d() - 1.0, 5.0)   # 단계가 오를수록 좌우로 더 크게 흔들리며 온다
 	for f in foes:
 		if f.dead or f == boss:
 			continue
@@ -1494,8 +1560,8 @@ func _apply(k: String) -> void:
 			lives = mini(lives + 2, max_lives)
 			banner("하트 회복", RED, 1.4)
 		"bonus":
-			add_score(300 * stage)
-			banner("점수 +%d" % (300 * stage), GOLD, 1.4)
+			add_score(300 * _di())
+			banner("점수 +%d" % (300 * _di()), GOLD, 1.4)
 		_:
 			var lv := _lv(k) + 1
 			skill[k] = lv
@@ -1560,7 +1626,7 @@ func _fill_cards() -> void:
 				"sip":
 					next_text = "하트 +2"
 				"bonus":
-					next_text = "점수 +%d" % (300 * stage)
+					next_text = "점수 +%d" % (300 * _di())
 		card_colors[i] = d["color"]
 		card_nums[i].text = str(i + 1)
 		card_tags[i].text = tag
@@ -1606,11 +1672,16 @@ func _on_card_input(event: InputEvent, i: int) -> void:
 # ================================================================ 보스
 
 func _spawn_boss() -> void:
-	boss_no += 1
-	boss_kind = (boss_no - 1) % 3
+	var gen := idle and Stages.deep(stage)   # 구역 보스: 이름과 차림이 구역의 무리를 따른다
+	var lord := gen and Stages.is_lord(stage)
+	if idle:
+		boss_no = _di()
+	else:
+		boss_no += 1
+	boss_kind = Stages.boss_kind(stage) if gen else (boss_no - 1) % 3
 	@warning_ignore("integer_division")
 	boss_cycle = (boss_no - 1) / 3
-	boss_title = str(BOSS_NAMES[boss_kind]) + str(ROMAN[mini(boss_cycle, ROMAN.size() - 1)])
+	boss_title = Stages.boss_name(stage) if gen else str(BOSS_NAMES[boss_kind]) + str(ROMAN[mini(boss_cycle, ROMAN.size() - 1)])
 	var n := Node3D.new()
 	n.position = Vector3(0.0, 0.0, SPAWN_Z)
 	add_child(n)
@@ -1618,11 +1689,11 @@ func _spawn_boss() -> void:
 	f.node = n
 	f.kind = "boss"
 	# 머리 꼭대기(왕관)가 위쪽 체력 막대에 가리지 않는 크기까지만 키운다
-	f.size = 7.0 + 0.2 * minf(boss_cycle, 2.0)
+	f.size = 7.0 + 0.2 * minf(boss_cycle, 2.0) + (0.5 if lord else 0.0)
 	f.body = model(n, "snowman-hat", Vector3.ZERO, 0.0, f.size)
 	f.r = 0.54 * f.size
-	var k := float(boss_no - 1)
-	f.hp_max = 1000.0 * (1.0 + 1.3 * k + 0.5 * k * k) * _wall()
+	var k := (_d() - 1.0) if idle else float(boss_no - 1)
+	f.hp_max = 1000.0 * (1.0 + 1.3 * k + 0.5 * k * k) * _wall() * (Stages.LORD_HP if lord else 1.0)
 	f.hp = f.hp_max
 	f.pts = 500 * boss_no
 	f.xp = 0
@@ -1675,6 +1746,16 @@ func _dress_boss(f: Foe) -> void:
 				model(deco, "rocks-medium", Vector3(sgn * 0.47, 0.48, 0.0), 30.0 * sgn, 0.3)
 				model(deco, "rocks-small", Vector3(sgn * 0.3, 0.02, 0.26), 0.0, 0.3)
 				sphere(deco, 0.035, Vector3(sgn * 0.1, 0.9, 0.27), mat(Color(1.0, 0.25, 0.15), 5.0))
+	if idle and not theme.is_empty():
+		# 구역 보스: 무리의 속성 색을 입고, 무리와 같은 꾸밈을 크게 단다
+		var c: Color = theme["color"]
+		boss_base_tint = Color(c.r, c.g, c.b, 0.5).lerp(boss_base_tint, 0.3 if boss_base_tint.a > 0.0 else 0.0)
+		aura = Color(c.r, c.g, c.b, 0.36)
+		var crest := _deco_form(deco, int(theme["form"]), 1.37 + (0.1 if boss_kind == 0 else 0.0), _theme_mat(int(theme["el"]), "accent"), 1.35)
+		if crest != null and boss_kind == 1:
+			crest.position.y += 0.2
+		if Stages.is_lord(stage):
+			glow(deco, Vector3(0.0, 1.1, -0.6), 3.6, Color(1.0, 0.85, 0.3, 0.3))
 	glow(deco, Vector3(0.0, 0.7, -0.5), 2.6, aura)
 	boss_tint = StandardMaterial3D.new()
 	boss_tint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -1932,11 +2013,20 @@ func _boss_down(f: Foe) -> void:
 	boss_acts.clear()
 	charge_haz = null
 	bosses_down += 1
-	_earn(50.0 * boss_no, 60.0)
-	meta.add_gems(3)
-	meta.dex_add("boss:%d" % boss_kind)
+	# 구역 보스는 예전보다 드물게 나오므로(1분에 1.8번 → 1.3번쯤) 그만큼 더 준다(군주는 한 번 더)
+	var gen := idle and Stages.deep(stage)
+	var pay := 1.0
+	if gen:
+		pay = Stages.BOSS_PAY * (Stages.LORD_PAY if Stages.is_lord(stage) else 1.0)
+	var gems := int(3.0 * pay)
+	_earn(50.0 * boss_no * pay, 60.0 * pay)
+	meta.add_gems(gems)
+	if gen:
+		meta.gen_boss(Stages.zone(stage))
+	else:
+		meta.dex_add("boss:%d" % boss_kind)
 	var pos := f.node.position
-	popup(pos + Vector3(0.0, 6.0, 0.0), "보석 +3", ICE, 84)
+	popup(pos + Vector3(0.0, 6.0, 0.0), "보석 +%d" % gems, ICE, 84)
 	add_score(f.pts, pos + Vector3(0.0, 9.0, 0.0), GOLD, 140)
 	for j in 3:
 		_puff(pos + Vector3(randf_range(-2.0, 2.0), 2.0 + j * 2.0, 0.0), GOLD if j == 1 else ICE, 40, 13.0)
@@ -1957,6 +2047,7 @@ func _boss_down(f: Foe) -> void:
 	if idle:
 		meta.d["idle_stage"] = maxi(int(meta.d["idle_stage"]), stage)
 		meta.d["idle_time"] = int(Time.get_unix_time_from_system())
+		_enter_zone(true)
 	else:
 		meta.d["life_best"] = maxi(int(meta.d["life_best"]), stage)
 	meta.save()
@@ -2242,7 +2333,15 @@ func _update_hud() -> void:
 	var mid := "방어선을 지켜라!"
 	if _lv("shield") > 0:
 		mid += "   얼음 방패 ◆" if shield_up else "   얼음 방패 ◇"
-	set_hud("점수 %d" % score, mid, ("방치형   ·   " if idle else "") + "Lv %d   ·   %d단계" % [level, stage])
+	var right := "Lv %d   ·   %d단계" % [level, stage]
+	if idle:
+		right = "방치형   ·   " + right
+		# 아래 가운데: 지금 구역의 눈사람 무리, 그리고 직접 누를 수 있는 것과 기합이 돌아오기까지 남은 시간
+		var keys := "Space 직접 던지기   ·   Q 기합 %s   ·   W 점프   ·   A / D 이동" % (
+			"켜짐!" if fervor_t > 0.0 else ("준비" if fervor_cd <= 0.0 else "%d초" % ceili(fervor_cd)))
+		hand_text.text = keys if theme.is_empty() else "%d구역   ·   %s\n%s" % [Stages.zone_no(stage), theme["name"], keys]
+		hand_text.add_theme_color_override("font_color", GOLD if fervor_t > 0.0 else WHITE)
+	set_hud("점수 %d" % score, mid, right)
 	xp_fill.size.x = xp_bar.size.x * clampf(float(xp) / float(_need(level)), 0.0, 1.0)
 
 
@@ -2330,6 +2429,17 @@ func _build_ui() -> void:
 	prompt.grow_vertical = Control.GROW_DIRECTION_BOTH
 	_under(prompt)
 
+	# 아래 가운데: 방치형에서 직접 누를 수 있는 것
+	var hp := UI.pill(font, 20, Color(0.04, 0.07, 0.2, 0.7))
+	hand_pill = hp[0]
+	hand_text = hp[1]
+	hand_pill.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	hand_pill.offset_top = -104.0
+	hand_pill.offset_bottom = -64.0
+	hand_pill.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hand_pill.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_under(hand_pill)
+
 	# 위 가운데(하트 아래): 보스 이름과 체력. 산타 발밑의 예고 표시를 가리지 않게 위에 둔다.
 	boss_ui = Panel.new()
 	boss_ui.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
@@ -2361,7 +2471,7 @@ func _build_ui() -> void:
 	boss_ui.add_child(boss_name)
 	_under(boss_ui)
 	_banner.offset_top = 128.0   # 큰 알림은 보스 체력 막대 아래로 내린다
-	for c: Control in [xp_bar, chips, prompt, boss_ui]:
+	for c: Control in [xp_bar, chips, prompt, boss_ui, hand_pill]:
 		c.visible = false
 
 	# 카드 고르는 화면(기본 글자보다 위)
@@ -2480,7 +2590,15 @@ func _make_shared() -> void:
 	m_lump.radial_segments = 20
 	m_lump.rings = 10
 
+	m_spike = CylinderMesh.new()
+	m_spike.top_radius = 0.0
+	m_spike.bottom_radius = 1.0
+	m_spike.height = 1.0
+	m_spike.radial_segments = 6
+	m_spike.rings = 1
+
 	ball_mat = mat(Color(1, 1, 1), 0.6)
+	hand_mat = mat(Color(1.0, 0.9, 0.55), 0.35)
 	halo_mat = glow_mat(Color(0.75, 0.88, 1.0, 0.45))
 	red_halo_mat = glow_mat(Color(1.0, 0.3, 0.2, 0.55))
 	gold_halo_mat = glow_mat(Color(1.0, 0.85, 0.3, 0.55))
@@ -2611,7 +2729,181 @@ func _toggle_mode() -> void:
 
 
 func _stage_secs() -> float:
-	return IDLE_STAGE_SECS if idle else STAGE_SECS
+	return Stages.secs(stage, IDLE_STAGE_SECS) if idle else STAGE_SECS
+
+
+## 난이도 공식에 넣는 깊이. 액션 버전과 방치형의 처음 10단계는 단계 번호 그대로고,
+## 방치형의 그 뒤로는 한 단계에 조금씩만 오른다(stages.gd).
+func _d() -> float:
+	return Stages.depth(stage) if idle else float(stage)
+
+
+func _di() -> int:
+	return Stages.depth_int(stage) if idle else stage
+
+
+func _depth() -> float:
+	return _d()
+
+
+## 한 단계(방치형은 구역) 안에서 얼마나 왔는가. 뒤로 갈수록 눈사람이 촘촘히 온다.
+func _stage_frac() -> float:
+	if idle and Stages.deep(stage):
+		return Stages.zone_frac(stage, stage_t)
+	return clampf(stage_t / _stage_secs(), 0.0, 1.0)
+
+
+## 방치형의 구역 안에서 보스 없이 다음 단계로 넘어간다.
+func _next_stage() -> void:
+	stage += 1
+	stage_t = 0.0
+	warned = false
+	meta.d["idle_stage"] = maxi(int(meta.d["idle_stage"]), stage)
+	_enter_zone(false)
+
+
+## 지금 단계의 구역에 맞춰 눈사람 무리를 정한다. 새 구역에 들어섰으면 알리고 도감에 올린다.
+func _enter_zone(announce: bool) -> void:
+	var z := Stages.zone(stage) if idle else -1
+	if z < 0:
+		theme = {}
+		return
+	if not theme.is_empty() and int(theme["z"]) == z:
+		return
+	theme = Stages.theme(z)
+	if meta.zone_seen(z):
+		_repower()   # 도감이 늘면 피해도 늘어난다
+	if announce:
+		hint("%d구역   ·   %s" % [Stages.zone_no(stage), theme["name"]], 4.0)
+
+
+## 속성마다 재질을 한 번만 만들어 돌려쓴다. what: tint(몸에 덧씌우는 색) · dark(덩치용) · accent(꾸밈)
+func _theme_mat(el: int, what: String) -> StandardMaterial3D:
+	var key := "%d%s" % [el, what]
+	if not theme_mats.has(key):
+		var c: Color = Stages.ELEMENTS[el][1]
+		match what:
+			"tint":
+				theme_mats[key] = mat(Color(c.r, c.g, c.b, 0.58), 0.3, 0.5)
+			"dark":
+				var dk := c.darkened(0.45)
+				theme_mats[key] = mat(Color(dk.r, dk.g, dk.b, 0.68), 0.15, 0.4)
+			_:
+				theme_mats[key] = mat(c.lightened(0.15), 1.6, 0.25)
+	return theme_mats[key]
+
+
+## 구역의 무리에 맞춰 눈사람을 꾸민다: 속성 색을 덧씌우고 생김새에 맞는 꾸밈을 단다.
+func _dress_foe(f: Foe) -> void:
+	var el := int(theme["el"])
+	f.tint = _theme_mat(el, "dark" if f.kind == "brute" else "tint")
+	var deco := Node3D.new()
+	deco.scale = Vector3.ONE * f.size   # 꾸밈은 모델 단위(눈사람 키 약 1.36)로 붙인다
+	f.node.add_child(deco)
+	f.crest = _deco_form(deco, int(theme["form"]), 1.37 if f.hatted else 1.17, _theme_mat(el, "accent"), 1.0)
+
+
+## 생김새 하나의 꾸밈을 단다. 머리 위에 얹는 것이면 그 마디를 돌려준다(모자가 날아가면 내려야 하므로).
+func _deco_form(deco: Node3D, form: int, top: float, m: Material, k: float) -> Node3D:
+	match form:
+		0:   # 뿔 달린: 머리 양옆으로 솟은 뿔
+			for sgn: float in [-1.0, 1.0]:
+				var horn := _spike(deco, 0.075 * k, 0.46 * k, Vector3(sgn * 0.27, 1.04, 0.02), m)
+				horn.rotation.z = -sgn * 0.75
+		1:   # 가시 돋친: 등줄기를 따라 난 가시
+			for i in 3:
+				var a := lerpf(-0.9, 0.9, i / 2.0)
+				var sp := _spike(deco, 0.07 * k, 0.46 * k, Vector3(sin(a) * 0.48, 0.62 + cos(a) * 0.4, -0.14), m)
+				sp.rotation = Vector3(-0.35, 0.0, -a)
+		2:   # 왕관 쓴
+			var crest := Node3D.new()
+			crest.position = Vector3(0.0, top, 0.0)
+			deco.add_child(crest)
+			var band := _mi(m_edge, m, Vector3.ZERO, crest)
+			band.scale = Vector3(0.17 * k, 0.6 * k, 0.17 * k)
+			for i in 5:
+				var a := TAU * i / 5.0
+				_spike(crest, 0.045 * k, 0.2 * k, Vector3(cos(a) * 0.16 * k, 0.1 * k, sin(a) * 0.16 * k), m)
+			return crest
+		3:   # 고리 두른: 허리에 두른 빛 고리
+			var hoop := _mi(m_edge, m, Vector3(0.0, 0.46, 0.0), deco)
+			hoop.scale = Vector3(0.6, 0.9 * k, 0.6)
+			hoop.rotation.x = 0.18
+		4:   # 등불 든: 옆에 띄운 등불
+			var lamp := _mi(m_star, m, Vector3(0.44, 0.8, 0.16), deco)
+			lamp.scale = Vector3.ONE * 0.36 * k
+			_mi(m_halo, gold_halo_mat, Vector3(0.44, 0.8, 0.16), deco).scale = Vector3.ONE * 0.7 * k
+		5:   # 수정 박힌: 머리 위와 어깨에 박힌 수정
+			var crest := Node3D.new()
+			crest.position = Vector3(0.0, top, 0.0)
+			deco.add_child(crest)
+			_spike(crest, 0.09 * k, 0.4 * k, Vector3(0.0, 0.16 * k, 0.0), m)
+			for sgn: float in [-1.0, 1.0]:
+				var shard := _spike(deco, 0.065 * k, 0.32 * k, Vector3(sgn * 0.4, 0.8, 0.0), m)
+				shard.rotation.z = -sgn * 0.5
+			return crest
+		_:   # 날개 단: 등 뒤로 펼친 날개
+			for sgn: float in [-1.0, 1.0]:
+				var wing := _spike(deco, 0.2 * k, 0.72 * k, Vector3(sgn * 0.56, 0.84, -0.12), m)
+				wing.scale.z *= 0.22
+				wing.rotation.z = -sgn * 1.15
+	return null
+
+
+## 뾰족한 꾸밈 하나(밑면 반지름 r, 높이 h, 가운데가 pos).
+func _spike(parent: Node3D, r: float, h: float, pos: Vector3, m: Material) -> MeshInstance3D:
+	var mi := _mi(m_spike, m, pos, parent)
+	mi.scale = Vector3(r, h, r)
+	return mi
+
+
+# ---- 직접 조작(방치형)
+
+func _input_hand(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		if event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			hand_throw()
+		return
+	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	match (event as InputEventKey).physical_keycode:
+		KEY_SPACE, KEY_ENTER, KEY_KP_ENTER:
+			hand_throw()
+		KEY_Q:
+			hand_fervor()
+		KEY_W, KEY_UP:
+			hand_jump()
+
+
+## 직접 던지기: 자동으로 던지는 것과 따로, 누를 때마다 눈덩이를 한 번 더 던진다.
+## 한 번의 피해는 "자동이 HAND_TAP_CD 초 동안 던지는 양 × HAND_TAP" 이라서, 던지는 속도를 아무리 올려도 비율이 그대로다.
+func hand_throw() -> bool:
+	if not idle or phase != Phase.PLAYING or not fire_on or hand_cd > 0.0:
+		return false
+	hand_cd = HAND_TAP_CD
+	hand_taps += 1
+	_throw(HAND_TAP * HAND_TAP_CD / _ball_gap(_lv("rapid")), true)
+	return true
+
+
+## 기합: 잠깐 동안 모든 피해가 커진다. 보스가 나왔을 때 맞춰 쓰면 좋다.
+func hand_fervor() -> bool:
+	if not idle or phase != Phase.PLAYING or fervor_cd > 0.0:
+		return false
+	fervor_t = HAND_FERVOR_SECS
+	fervor_cd = HAND_FERVOR_CD
+	popup(Vector3(px, py + 5.0, PLAYER_Z), "기합!", GOLD, 84)
+	flash(Color(1.0, 0.85, 0.4), 0.18)
+	_snd("power", 1.2, -4.0)
+	return true
+
+
+## 점프: 자동으로는 뛰지 않는다. 바닥을 훑는 보스의 공격(눈사태 · 쓸기 · 눈덩이)은 직접 뛰어야 넘는다.
+func hand_jump() -> bool:
+	if not idle or phase != Phase.PLAYING or not on_ground:
+		return false
+	jump_buf = 0.15
+	return true
 
 
 func best_score() -> int:
@@ -2759,23 +3051,26 @@ func _heal(n: int, who: String) -> void:
 # ---- 방치형
 
 func _begin_idle() -> void:
-	stage = maxi(1, int(meta.d["idle_stage"]) - 1)
-	boss_no = stage - 1
+	stage = Stages.resume(int(meta.d["idle_stage"]))
+	boss_no = _di() - 1
 	bot_skill = 0.8
-	# 예전에 가 본 단계에서 이어 하므로, 그만큼의 카드는 미리 골라 둔다
-	for i in meta.up("start") + (stage - 1) * 4:
+	_enter_zone(false)
+	# 예전에 가 본 단계에서 이어 하므로, 그만큼의 카드는 미리 골라 둔다(깊이로 센다)
+	for i in meta.up("start") + (_di() - 1) * 4:
 		_auto_card()
-	level = 1 + (stage - 1) * 4
+	level = 1 + (_di() - 1) * 4
 	var got: int = meta.take_offline()
 	meta.save()
 	if got > 0:
 		banner("자리를 비운 동안 코인 %d 을(를) 벌었습니다!" % got, GOLD, 4.0)
-	else:
+	elif theme.is_empty():
 		banner("%d단계" % stage, ICE, 1.8)
+	else:
+		banner("%d단계   ·   %s" % [stage, theme["name"]], ICE, 2.4)
 	if got > 0 and not meta.offline_owned():
 		hint("꺼 둔 동안은 벌던 속도의 절반만 쌓입니다. 작업실(B)의 '꺼도 진행'을 열면 켜 둔 것과 같은 속도로 법니다.", 8.0)
 	else:
-		hint("방치형 RPG 버전입니다. B 로 작업실을 열어 코인으로 산타를 키우세요.", 6.0)
+		hint("방치형 RPG 버전입니다. 산타가 알아서 싸우고, Space(직접 던지기) · Q(기합) · W(점프)로 거들면 더 빨리 뚫습니다. B 는 작업실.", 8.0)
 	_start_fire()
 
 
@@ -2800,11 +3095,12 @@ func _idle_retreat() -> void:
 	boss_state = ""
 	boss_acts.clear()
 	charge_haz = null
-	stage = maxi(1, stage - 1)
-	boss_no = stage - 1
+	stage = Stages.back(stage)
+	boss_no = _di() - 1
 	stage_t = 0.0
 	warned = false
 	lives = max_lives
+	_enter_zone(false)
 	banner("쓰러졌습니다…  %d단계에서 다시 싸웁니다" % stage, RED, 2.6)
 	hint("눈사람이 너무 단단합니다…  B 작업실의 부스트(공격력 ×2)로 뚫어 보세요.", 5.0)
 
