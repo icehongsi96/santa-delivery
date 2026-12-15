@@ -333,6 +333,13 @@ var bot_wait := 0.0
 var bot_skill := 0.75      # 보스의 공격을 알아챌 확률(1 이면 빠짐없이 피한다)
 
 
+## 게임을 닫을 때 만들어 둔 장비 · 펫 그림을 버린다.
+func _exit_tree() -> void:
+	super._exit_tree()
+	if meta != null:
+		meta.Endless.forget()
+
+
 func _setup() -> void:
 	how = "A / D   좌우 이동          W / ↑   점프\nSpace   한 번 누르면 눈덩이가 자동으로 계속 나갑니다\n\n눈사람을 쓰러뜨려 레벨이 오르면 카드를 고릅니다.\n같은 카드를 또 고르면 그 스킬이 점점 세져요.\n단계마다 보스가 옵니다. 빨간 표시는 비키고, 노란 표시는 뛰어넘으세요!"
 	make_world("night")
@@ -2653,25 +2660,36 @@ func _apply_skin() -> void:
 		(n as MeshInstance3D).material_overlay = over
 
 
-## 만난 펫은 모두 분대가 되어 산타 양옆에 선다.
+## 만난 펫은 분대가 되어 산타 양옆에 선다(가장 새로운 세대부터 meta.SQUAD_MAX 마리).
+## 원래 있던 네 마리는 3D 모형으로, 새 세대 펫은 만들어 낸 그림을 세워서 보여 준다.
 func _apply_pet() -> void:
-	var want: Array[String] = []
-	for k: String in meta.PET_ORDER:
-		if meta.pet_lv(k) > 0:
-			want.append(k)
-	if want.size() == squad.size():
+	var want: Array[String] = meta.squad()
+	var have: Array[String] = []
+	for n in squad:
+		have.append(str(n.get_meta("pet")))
+	if want == have:
 		return
 	for n in squad:
 		n.queue_free()
 	squad.clear()
 	for k in want:
-		var p: Dictionary = meta.PETS[k]
+		var p: Dictionary = meta.pet_info(k)
 		var n := Node3D.new()
 		n.set_meta("pet", k)
 		n.set_meta("t", randf())
 		n.position = Vector3(px, 0.0, PLAYER_Z + 0.5)
 		add_child(n)
-		model(n, str(p["model"]), Vector3.ZERO, 180.0, float(p["scale"]))
+		if p.has("model"):
+			model(n, str(p["model"]), Vector3.ZERO, 180.0, float(p["scale"]))
+		else:
+			var sp := Sprite3D.new()
+			sp.texture = meta.Endless.texture(p["art"], 192)
+			sp.pixel_size = 0.0095
+			sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			sp.shaded = false
+			sp.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
+			sp.position = Vector3(0.0, 0.95, 0.0)
+			n.add_child(sp)
 		_mi(m_halo, gold_halo_mat, Vector3(0.0, 0.8, 0.0), n).scale = Vector3.ONE * 2.2
 		squad.append(n)
 
@@ -2685,12 +2703,12 @@ func _tick_meta(delta: float) -> void:
 		var k := str(n.get_meta("pet"))
 		var left := float(n.get_meta("t")) - delta
 		if left <= 0.0:
-			var lv: int = meta.pet_lv(k)
-			left = (1.1 if k == "deer" else 1.7) / meta.boost_mult("rate")
+			var th: Array = meta.pet_throw(k)   # [간격, 피해 배수]
+			left = float(th[0]) / meta.boost_mult("rate")
 			var b := Ball.new()
 			b.node = _mi(m_ball, ball_mat, n.position + Vector3(0.0, 1.6, -0.6))
 			b.vel = Vector3(0.0, 1.2, -BALL_SPEED)
-			b.dmg = _ball_dmg(_lv("big")) * ((0.5 + 0.1 * lv) if k == "deer" else (0.3 + 0.06 * lv))
+			b.dmg = _ball_dmg(_lv("big")) * float(th[1])
 			b.r = 0.42
 			b.knock = 4.0
 			balls.append(b)

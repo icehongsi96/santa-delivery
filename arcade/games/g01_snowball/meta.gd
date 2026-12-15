@@ -35,6 +35,29 @@ const RARITY_ODDS := [0.6, 0.27, 0.1, 0.03]
 const PULL_COST := 30
 const MERGE_AT := 5   # 강화 +5 를 채우면 한 등급 위로 합성된다
 
+# 끝없는 등급: 전설 다음에도 등급이 끝없이 이어진다(이름 · 색 · 그림은 endless.gd 가 등급 번호로 만들어 낸다).
+# 저장에는 예전처럼 등급 번호(rar: 0 = 일반 … 3 = 전설, 4 부터가 새 등급)와 강화 단계(lv)만 들어간다.
+const Endless := preload("res://games/g01_snowball/endless.gd")
+const CHAPTER := 4          # 뽑기 한 "장"에 들어가는 등급 수. 세 장비가 모두 그 장을 넘으면 다음 장이 열린다
+const PULL_GROW := 1.4      # 장이 넘어갈 때마다 장비 뽑기 값에 곱해지는 값
+const GLOVE_GROW := 1.55    # 전설 다음부터 한 등급마다 장갑 공격력에 곱해지는 값
+const COAT_STEP := 1.0      # 전설 다음부터 한 등급마다 외투의 막을 확률 +1%p (COAT_CAP 까지)
+const COAT_CAP := 30.0
+const BOOTS_STEP := 1.5     # 전설 다음부터 한 등급마다 장화의 이동 속도 +1.5%p (BOOTS_CAP 까지)
+const BOOTS_CAP := 45.0
+# 막을 확률과 이동 속도는 끝없이 오를 수 없어서, 새 등급의 외투 · 장화에는 끝없이 자라는 두 번째 효과가 붙는다.
+const SIDE := {"coat": "코인", "boots": "피해"}
+const SIDE_START := 10.0    # 첫 새 등급(신화)에서 +10%
+const SIDE_GROW := 1.5      # 그다음 한 등급마다 곱해지는 값
+const SIDE_LV := 0.1        # 강화 +1 마다 두 번째 효과 +10%
+# 펫 세대: 한 세대(4마리)를 모두 끝까지 키우면 다음 세대가 뽑기에 걸린다.
+const PET_GROW := 1.5       # 세대가 넘어갈 때마다 펫 뽑기 값에 곱해지는 값
+const PET_EFF := 1.5        # 세대가 넘어갈 때마다 펫 효과에 곱해지는 값
+const PET_REFUND := 0.5     # 다 자란 펫이 또 나오면 뽑기 값의 절반을 보석으로 돌려준다
+const PET_OWN := 0.01       # 새 세대 펫의 레벨 하나마다 모든 피해 +1% (세대마다 PET_OWN_GROW 배)
+const PET_OWN_GROW := 1.3
+const SQUAD_MAX := 6        # 산타 옆에 서는 펫 수(가장 새로운 세대부터). 나머지는 효과만 준다
+
 # 시즌 패스: 달마다 새로 시작. 칸마다 무료 보상과 프리미엄 보상이 있다.
 const PASS_TIERS := 20
 const PASS_STEP := 400          # 한 칸에 필요한 패스 점수
@@ -125,7 +148,7 @@ const FREE_AMOUNT := 99999999
 
 
 func coins() -> int:
-	return FREE_AMOUNT if FREE_TEST else int(d["coins"])
+	return FREE_AMOUNT if FREE_TEST else int(minf(float(d["coins"]), 9.0e18))   # 정수가 넘치지 않게
 
 
 func gems() -> int:
@@ -158,7 +181,7 @@ func up(k: String) -> int:
 
 func up_cost(k: String) -> int:
 	var u: Dictionary = UPS[k]
-	return roundi(float(u["base"]) * pow(float(u["grow"]), up(k)))
+	return int(minf(roundf(float(u["base"]) * pow(float(u["grow"]), up(k))), 9.0e18))   # 정수가 넘치지 않게
 
 
 func up_maxed(k: String) -> bool:
@@ -198,12 +221,77 @@ func gear(slot: String) -> Dictionary:
 	return (d["gear"] as Dictionary).get(slot, {})
 
 
+func gear_rar(slot: String) -> int:
+	var g := gear(slot)
+	return -1 if g.is_empty() else int(g["rar"])
+
+
+## 지금 뽑기에 걸린 장(0부터). 세 장비가 모두 그 장의 네 등급을 넘어서야 다음 장으로 간다.
+func chapter() -> int:
+	var low := 1 << 30
+	for s: String in SLOT_ORDER:
+		low = mini(low, maxi(gear_rar(s), 0))
+	return low / CHAPTER
+
+
+func rarity_name(rar: int) -> String:
+	return str(RARITY[rar]) if rar < RARITY.size() else str(Endless.grade(rar + 1)["name"])
+
+
+func rarity_color(rar: int) -> Color:
+	return RARITY_COLOR[rar] if rar < RARITY_COLOR.size() else Color.html(str(Endless.grade(rar + 1)["color"]))
+
+
+## 등급 rar 의 장비 이름. 전설까지는 "장갑"처럼 부위 이름 그대로, 그 위로는 만들어 낸 이름.
+func gear_name(slot: String, rar: int) -> String:
+	return str(SLOTS[slot]["name"]) if rar < RARITY.size() else str(Endless.gear(slot, rar + 1)["name"])
+
+
+## 장비 그림. lv(강화 단계)만큼 별이 붙는다.
+func gear_icon(slot: String, rar := -2, lv := -1) -> Texture2D:
+	var g := gear(slot)
+	if rar == -2:
+		rar = gear_rar(slot)
+	if rar < 0:
+		return null
+	if lv < 0:
+		lv = int(g.get("lv", 0))
+	return Endless.texture(Endless.gear(slot, rar + 1, mini(lv, 25))["art"])
+
+
+func gear_pull_cost() -> int:
+	return roundi(PULL_COST * pow(PULL_GROW, chapter()))
+
+
+## 등급 rar · 강화 lv 인 장비의 첫 번째 효과(%). 전설까지는 예전 표 그대로다.
+func gear_value_of(slot: String, rar: int, lv: int) -> float:
+	var s: Dictionary = SLOTS[slot]
+	if rar < RARITY.size():
+		return float(s["base"][rar]) + float(s["per"]) * lv
+	var top := RARITY.size() - 1
+	var over := rar - top
+	match slot:
+		"glove":
+			return (float(s["base"][top]) + float(s["per"]) * lv) * pow(GLOVE_GROW, over)
+		"coat":
+			return minf(float(s["base"][top]) + COAT_STEP * over + float(s["per"]) * lv, COAT_CAP)
+		_:
+			return minf(float(s["base"][top]) + BOOTS_STEP * over + float(s["per"]) * lv, BOOTS_CAP)
+
+
 func gear_value(slot: String) -> float:
 	var g := gear(slot)
 	if g.is_empty():
 		return 0.0
-	var s: Dictionary = SLOTS[slot]
-	return float(s["base"][int(g["rar"])]) + float(s["per"]) * int(g["lv"])
+	return gear_value_of(slot, int(g["rar"]), int(g["lv"]))
+
+
+## 새 등급의 외투 · 장화에 붙는 두 번째 효과(%): 외투는 얻는 코인, 장화는 모든 피해. 끝없이 자란다.
+func gear_side(slot: String) -> float:
+	var g := gear(slot)
+	if g.is_empty() or int(g["rar"]) < RARITY.size() or not SIDE.has(slot):
+		return 0.0
+	return SIDE_START * pow(SIDE_GROW, int(g["rar"]) - RARITY.size()) * (1.0 + SIDE_LV * int(g["lv"]))
 
 
 func gear_text(slot: String) -> String:
@@ -211,41 +299,74 @@ func gear_text(slot: String) -> String:
 	var g := gear(slot)
 	if g.is_empty():
 		return "%s   —   아직 없음" % s["name"]
-	return "%s   [%s] +%d   —   %s +%.1f%%" % [s["name"], RARITY[int(g["rar"])], int(g["lv"]), s["what"], gear_value(slot)]
+	var rar := int(g["rar"])
+	if rar < RARITY.size():
+		return "%s   [%s] +%d   —   %s +%.1f%%" % [s["name"], RARITY[rar], int(g["lv"]), s["what"], gear_value(slot)]
+	var v := gear_value(slot)
+	var text := "%s   [%s] %s +%d   —   %s +%s%%" % [s["name"], rarity_name(rar), gear_name(slot, rar), int(g["lv"]), s["what"],
+		("%.1f" % v) if v < 1000.0 else Endless.fmt(v)]
+	if SIDE.has(slot):
+		text += " · %s +%s%%" % [SIDE[slot], Endless.fmt(gear_side(slot))]
+	return text
+
+
+## 합성: +5 를 채우면 한 등급 위 장비로 합쳐진다. 전설 위로도 끝없이 이어지되,
+## 다음 장의 첫 등급까지만 올라간다(그 위는 세 장비가 모두 따라와 다음 장이 열려야 한다. 남은 강화는 그대로 쌓인다).
+## 올라간 등급 수를 돌려준다.
+func _merge(slot: String) -> int:
+	var g := gear(slot)
+	if g.is_empty():
+		return 0
+	var n := 0
+	while int(g["lv"]) >= MERGE_AT and int(g["rar"]) < CHAPTER * (chapter() + 1):
+		g["lv"] = int(g["lv"]) - MERGE_AT
+		g["rar"] = int(g["rar"]) + 1
+		d["gear"][slot] = g
+		dex_add("gear:%s%d" % [slot, int(g["rar"])])
+		n += 1
+	return n
 
 
 ## 장비 뽑기. 결과를 알리는 글자를 돌려준다(보석이 모자라면 빈 글자).
+## 지금 장의 네 등급 가운데 하나가 예전과 같은 확률로 나온다. 장이 넘어가면 값이 PULL_GROW 배가 된다.
 func pull_gear() -> String:
-	if gems() < PULL_COST:
+	var cost := gear_pull_cost()
+	if gems() < cost:
 		return ""
-	add_gems(-PULL_COST)
+	add_gems(-cost)
+	var ch := chapter()
 	var slot: String = SLOT_ORDER[randi() % SLOT_ORDER.size()]
 	var r := randf()
-	var rar := 0
+	var rel := 0
 	var acc := 0.0
 	for i in RARITY_ODDS.size():
 		acc += float(RARITY_ODDS[i])
 		if r < acc:
-			rar = i
+			rel = i
 			break
+	var rar := ch * CHAPTER + rel
 	dex_add("gear:%s%d" % [slot, rar])
 	var g := gear(slot)
 	var text := ""
 	if g.is_empty() or rar > int(g["rar"]):
 		# 더 좋은 것이 나오면 갈아입는다(강화 단계는 이어받는다)
 		d["gear"][slot] = {"rar": rar, "lv": int(g.get("lv", 0))}
-		text = "[%s] %s 을(를) 얻어 바로 입었습니다!" % [RARITY[rar], SLOTS[slot]["name"]]
+		text = "[%s] %s 을(를) 얻어 바로 입었습니다!" % [rarity_name(rar), gear_name(slot, rar)]
 	else:
 		# 같거나 낮은 것이 나오면 녹여서 지금 장비를 강화한다
-		g["lv"] = int(g["lv"]) + 1 + rar
-		text = "[%s] %s — 녹여서 지금 장비를 +%d 강화했습니다." % [RARITY[rar], SLOTS[slot]["name"], 1 + rar]
-		# 합성: +5 를 채우면 한 등급 위 장비로 합쳐진다
-		while int(g["lv"]) >= MERGE_AT and int(g["rar"]) < RARITY.size() - 1:
-			g["lv"] = int(g["lv"]) - MERGE_AT
-			g["rar"] = int(g["rar"]) + 1
-			dex_add("gear:%s%d" % [slot, int(g["rar"])])
-			text = "합성 성공!  %s 이(가) [%s] 등급이 되었습니다." % [SLOTS[slot]["name"], RARITY[int(g["rar"])]]
+		g["lv"] = int(g["lv"]) + 1 + rel
 		d["gear"][slot] = g
+		text = "[%s] %s — 녹여서 지금 장비를 +%d 강화했습니다." % [rarity_name(rar), gear_name(slot, rar), 1 + rel]
+	if _merge(slot) > 0:
+		var now := gear_rar(slot)
+		text = "합성 성공!  %s 이(가) [%s] 등급이 되었습니다." % [SLOTS[slot]["name"], rarity_name(now)]
+		if now >= RARITY.size():
+			text = "합성 성공!  [%s] %s 이(가) 되었습니다." % [rarity_name(now), gear_name(slot, now)]
+	if chapter() > ch:
+		# 새 장이 열리면 쌓아 둔 강화로 다른 장비도 마저 합성한다
+		for s: String in SLOT_ORDER:
+			_merge(s)
+		text += "   새 등급이 열렸습니다 — %d장 (뽑기 값 보석 %d)" % [chapter() + 1, gear_pull_cost()]
 	save()
 	return text
 
@@ -260,25 +381,85 @@ func pet() -> String:
 	return str(d["pet"])
 
 
+## g 세대의 펫 네 마리. 0세대는 원래 있던 펫, 1세대부터는 "g1_0" 같은 이름으로 저장된다.
+func pet_ids(gen: int) -> Array:
+	if gen <= 0:
+		return PET_ORDER
+	return ["g%d_0" % gen, "g%d_1" % gen, "g%d_2" % gen, "g%d_3" % gen]
+
+
+## 저장된 펫 이름 → [세대, 순서]. 원래 있던 펫은 [0, 순서], 모르는 이름은 [-1, 0].
+static func pet_slot(k: String) -> Array:
+	var at := PET_ORDER.find(k)
+	if at >= 0:
+		return [0, at]
+	if k.begins_with("g"):
+		var p := k.substr(1).split("_")
+		if p.size() == 2 and p[0].is_valid_int() and p[1].is_valid_int() and int(p[0]) >= 1 and int(p[1]) >= 0 and int(p[1]) < 4:
+			return [int(p[0]), int(p[1])]
+	return [-1, 0]
+
+
+## 펫 한 마리의 명세: name · kind(하는 일) · gen · art(그림). 원래 있던 펫은 model · scale · desc 도 있다.
+func pet_info(k: String) -> Dictionary:
+	if PETS.has(k):
+		var p: Dictionary = (PETS[k] as Dictionary).duplicate()
+		p["gen"] = 0
+		p["kind"] = k
+		p["art"] = {"base": "pet_giftfairy" if k == "gift" else "pet_" + k, "raw": true, "pet": true}
+		return p
+	var at := pet_slot(k)
+	return Endless.pet(int(at[0]), int(at[1])) if int(at[0]) >= 1 else {}
+
+
+func pet_name(k: String) -> String:
+	return str(pet_info(k).get("name", "???"))
+
+
+func pet_icon(k: String) -> Texture2D:
+	var p := pet_info(k)
+	return null if p.is_empty() else Endless.texture(p["art"])
+
+
+## 지금 뽑기에 걸린 세대: 앞 세대의 네 마리를 모두 끝까지 키우면 다음 세대가 열린다.
+func pet_gen() -> int:
+	var g := 0
+	while true:
+		for k: String in pet_ids(g):
+			if pet_lv(k) < PET_MAX:
+				return g
+		g += 1
+	return g
+
+
+func pet_pull_cost() -> int:
+	return roundi(PULL_COST * pow(PET_GROW, pet_gen()))
+
+
 func pull_pet() -> String:
-	if gems() < PULL_COST:
+	var cost := pet_pull_cost()
+	if gems() < cost:
 		return ""
-	add_gems(-PULL_COST)
-	var k: String = PET_ORDER[randi() % PET_ORDER.size()]
+	add_gems(-cost)
+	var gen := pet_gen()
+	var k: String = pet_ids(gen)[randi() % 4]
 	dex_add("pet:" + k)
 	var lv := pet_lv(k)
 	var text := ""
 	if lv == 0:
 		d["pets"][k] = 1
-		text = "%s 을(를) 만났습니다!" % PETS[k]["name"]
+		text = "%s 을(를) 만났습니다!" % pet_name(k)
 		if pet() == "":
 			d["pet"] = k
 	elif lv < PET_MAX:
 		d["pets"][k] = lv + 1
-		text = "%s 이(가) Lv %d 로 자랐습니다." % [PETS[k]["name"], lv + 1]
+		text = "%s 이(가) Lv %d 로 자랐습니다." % [pet_name(k), lv + 1]
 	else:
-		add_coins(500.0)
-		text = "%s 은(는) 다 자랐습니다. 대신 코인 500을 받았습니다." % PETS[k]["name"]
+		var back := roundi(cost * PET_REFUND)
+		add_gems(back)
+		text = "%s 은(는) 다 자랐습니다. 대신 보석 %d개를 돌려받았습니다." % [pet_name(k), back]
+	if pet_gen() > gen:
+		text += "   %d세대 펫이 뽑기에 나타났습니다 (뽑기 값 보석 %d)" % [pet_gen() + 1, pet_pull_cost()]
 	save()
 	return text
 
@@ -287,6 +468,72 @@ func set_pet(k: String) -> void:
 	if pet_lv(k) > 0:
 		d["pet"] = k
 		save()
+
+
+## 펫이 눈덩이를 던지는 [간격(초), 산타 눈덩이 피해에 대한 배수].
+func pet_throw(k: String) -> Array:
+	var lv := pet_lv(k)
+	var at := pet_slot(k)
+	var gen := int(at[0])
+	if gen <= 0:
+		return [1.1, 0.5 + 0.1 * lv] if k == "deer" else [1.7, 0.3 + 0.06 * lv]
+	var e := pow(PET_EFF, gen)
+	return [1.1, (0.5 + 0.1 * lv) * e] if int(at[1]) == 0 else [1.7, (0.3 + 0.06 * lv) * e]
+
+
+## 새 세대 펫 한 마리가 주는 [모든 피해에 더해지는 배수, 코인에 더해지는 배수] (0.5 = +50%). 보유 효과는 따로다.
+func pet_gain(k: String) -> Array:
+	var at := pet_slot(k)
+	var lv := pet_lv(k)
+	if int(at[0]) < 1 or lv <= 0:
+		return [0.0, 0.0]
+	var e := pow(PET_EFF, int(at[0]))
+	match int(at[1]):
+		1:
+			return [0.0, (0.15 + 0.05 * lv) * e]     # 코인
+		2:
+			return [(0.10 + 0.03 * lv) * e, 0.0]     # 피해
+		3:
+			return [(0.06 + 0.02 * lv) * e, (0.06 + 0.02 * lv) * e]   # 둘 다
+	return [0.0, 0.0]                                # 0번은 빠르게 던지는 펫
+
+
+## 새 세대 펫들이 주는 모든 피해 배수(하는 일 + 보유 효과를 모두 더한 것). 옆에 서 있지 않아도 붙는다.
+## 펫끼리는 곱하지 않고 더한다: 세대마다 효과가 PET_EFF 배이므로 가장 새로운 세대가 거의 전부를 차지한다.
+func pet_power() -> float:
+	var add := 0.0
+	for k: String in d["pets"]:
+		var at := pet_slot(k)
+		if int(at[0]) < 1:
+			continue
+		add += float(pet_gain(k)[0]) + pet_lv(k) * PET_OWN * pow(PET_OWN_GROW, int(at[0]))
+	return 1.0 + add
+
+
+func pet_coin() -> float:
+	var add := 0.0
+	for k: String in d["pets"]:
+		add += float(pet_gain(k)[1])
+	return 1.0 + add
+
+
+## 만난 펫 수
+func pet_count() -> int:
+	var n := 0
+	for k: String in d["pets"]:
+		if pet_lv(k) > 0 and int(pet_slot(k)[0]) >= 0:
+			n += 1
+	return n
+
+
+## 산타 옆에 서는 펫: 가장 새로운 세대부터 SQUAD_MAX 마리.
+func squad() -> Array[String]:
+	var out: Array[String] = []
+	for g in range(pet_gen(), -1, -1):
+		for k: String in pet_ids(g):
+			if pet_lv(k) > 0 and out.size() < SQUAD_MAX:
+				out.append(k)
+	return out
 
 
 func pet_text(k: String) -> String:
@@ -300,7 +547,19 @@ func pet_text(k: String) -> String:
 			return "눈사람 걸음 -%d%% · 피해 %d%% 로 던짐" % [3 + lv, 30 + 6 * lv]
 		"lantern":
 			return "경험치 +%d%% · 피해 %d%% 로 던짐" % [10 + 4 * lv, 30 + 6 * lv]
-	return ""
+	var at := pet_slot(k)
+	if int(at[0]) < 1:
+		return ""
+	var t := Endless.fmt(float(pet_throw(k)[1]) * 100.0)
+	var gain := pet_gain(k)
+	match int(at[1]):
+		0:
+			return "눈덩이 피해의 %s%% 로 빠르게 던짐" % t
+		1:
+			return "코인 +%s%% · 피해 %s%% 로 던짐" % [Endless.fmt(float(gain[1]) * 100.0), t]
+		2:
+			return "모든 피해 +%s%% · 피해 %s%% 로 던짐" % [Endless.fmt(float(gain[0]) * 100.0), t]
+	return "모든 피해 · 코인 +%s%% · 피해 %s%% 로 던짐" % [Endless.fmt(float(gain[0]) * 100.0), t]
 
 
 # ---------------------------------------------------------------- 환생
@@ -385,7 +644,8 @@ func pass_unlock() -> bool:
 
 func atk() -> float:
 	return boost_mult("atk") * (1.0 + 0.08 * up("atk")) * (1.0 + 0.15 * int(d["stars"])) * (1.0 + gear_value("glove") / 100.0) \
-		* (1.0 + 0.01 * dex_count()) * (1.2 if skin() == "fire" else (1.1 if skin() == "shadow" else 1.0))
+		* (1.0 + 0.01 * dex_count()) * (1.2 if skin() == "fire" else (1.1 if skin() == "shadow" else 1.0)) \
+		* (1.0 + gear_side("boots") / 100.0) * pet_power()
 
 
 func block() -> float:
@@ -406,7 +666,7 @@ func coin_mult() -> float:
 		m *= 1.15 + 0.05 * pet_lv("snowman")
 	if skin() == "gold":
 		m *= 1.25
-	return m
+	return m * (1.0 + gear_side("coat") / 100.0) * pet_coin()
 
 
 func xp_mult() -> float:
@@ -554,7 +814,7 @@ const DEX := {
 	"boss:0": "대왕 눈사람", "boss:1": "서리 마법사", "boss:2": "눈사태 대장",
 }
 const DEX_GROUPS := [["눈사람", "foe:"], ["보스", "boss:"], ["진화한 스킬", "evo:"], ["펫", "pet:"], ["장비", "gear:"]]
-const DEX_TOTAL := 7 + 13 + 4 + 12
+const DEX_TOTAL := 7 + 13 + 4 + 12   # 끝없는 등급의 장비 · 새 세대 펫은 여기에 들지 않는다(dex_extra 로 따로 센다)
 
 
 ## 도감에 올린다(처음이면 true 와 함께 보석 3개). 올린 항목 하나마다 피해 +1%.
@@ -570,6 +830,19 @@ func dex_add(key: String, n := 1) -> bool:
 
 func dex_count() -> int:
 	return (d.get("dex", {}) as Dictionary).size()
+
+
+## 도감에 올린 것 가운데 끝없는 등급의 장비(전설 위)와 새 세대 펫의 수.
+func dex_extra() -> int:
+	var n := 0
+	for key: String in d.get("dex", {}):
+		if key.begins_with("pet:g"):
+			n += 1
+		elif key.begins_with("gear:"):
+			for s: String in SLOT_ORDER:
+				if key.begins_with("gear:" + s) and int(key.substr(5 + s.length())) >= RARITY.size():
+					n += 1
+	return n
 
 
 func dex_n(key: String) -> int:

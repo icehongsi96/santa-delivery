@@ -151,10 +151,15 @@ func _set_tab(i: int) -> void:
 	refresh()
 
 
-## 한 줄 추가. act 가 비어 있으면 읽기만 하는 줄.
-func _row(text: String, act := Callable(), on := true, color := Color.WHITE) -> void:
+## 한 줄 추가. act 가 비어 있으면 읽기만 하는 줄. icon 을 주면 글자 앞에 그림(장비 · 펫)이 붙는다.
+func _row(text: String, act := Callable(), on := true, color := Color.WHITE, icon: Texture2D = null) -> void:
 	var b := _button(text, 20)
 	b.add_theme_color_override("font_color", color)
+	if icon != null:
+		b.icon = icon
+		b.expand_icon = true
+		b.add_theme_constant_override("icon_max_width", 34)
+		b.add_theme_color_override("icon_disabled_color", Color.WHITE)
 	if act.is_valid() and on:
 		b.pressed.connect(act)
 		if HOLDABLE.has(str(act.get_method())):
@@ -240,15 +245,16 @@ func _tab_lobby() -> void:
 		_row("싸우는 중입니다.  B 로 돌아갑니다.", Callable(), true, GOLD)
 	var best: int = g.best_score()
 	_row("최고 기록 %d   ·   등급 %s   ·   가장 멀리 간 단계 %d   ·   환생 %d번" % [best, m.RANKS[m.rank_of(best)]["name"], m.best_reach(), int(m.d["rebirths"])], Callable())
-	_row("능력치      공격 ×%.2f   ·   공격 속도 ×%.1f   ·   코인 ×%.2f   ·   막을 확률 %d%%   ·   이동 ×%.2f" % [m.atk(), m.boost_mult("rate"), m.coin_mult(), roundi(m.block() * 100.0), m.speed()], Callable(), true, GOLD)
+	_row("능력치      공격 ×%s  ·  공격 속도 ×%.1f  ·  코인 ×%s  ·  막을 확률 %d%%  ·  이동 ×%.2f" % [_times(m.atk()), m.boost_mult("rate"), _times(m.coin_mult()), roundi(m.block() * 100.0), m.speed()], Callable(), true, GOLD)
 	for s: String in m.SLOT_ORDER:
 		var gr: Dictionary = m.gear(s)
-		_row("장비      " + m.gear_text(s), Callable(), true, Color(0.6, 0.63, 0.72) if gr.is_empty() else m.RARITY_COLOR[int(gr["rar"])])
+		_row("장비      " + m.gear_text(s), Callable(), true, Color(0.6, 0.63, 0.72) if gr.is_empty() else m.rarity_color(int(gr["rar"])), m.gear_icon(s))
 	var team: Array[String] = []
-	for k: String in m.PET_ORDER:
-		if m.pet_lv(k) > 0:
-			team.append("%s Lv %d" % [m.PETS[k]["name"], m.pet_lv(k)])
-	_row("분대      " + (", ".join(team) if not team.is_empty() else "아직 없음 — 펫 탭에서 뽑아 보세요"), Callable())
+	for k: String in m.squad():
+		if team.size() < 3:          # 줄에 다 들어가게 앞의 셋만 적는다
+			team.append("%s Lv %d" % [m.pet_name(k), m.pet_lv(k)])
+	var rest: int = m.pet_count() - team.size()
+	_row("분대      " + ((", ".join(team) + ((" 외 %d마리" % rest) if rest > 0 else "")) if not team.is_empty() else "아직 없음 — 펫 탭에서 뽑아 보세요"), Callable())
 	_row("스킨      %s   —   %s" % [m.SKINS[m.skin()]["name"], m.SKINS[m.skin()]["desc"]], Callable())
 	_row("시험용 무료 모드   —   지금 %s   (켜면 코인 · 패스가 무료, 보석 상점도 무료)" % ("켜짐" if m.FREE_TEST else "꺼짐"), _toggle_free, true, ICE)
 	if arm_reset:
@@ -373,11 +379,21 @@ func _buy_boost(k: String) -> void:
 
 
 func _tab_gear() -> void:
-	_row("장비 뽑기      보석 %d      (일반 60%% · 희귀 27%% · 영웅 10%% · 전설 3%%)" % m.PULL_COST, _pull_gear, m.gems() >= m.PULL_COST, GOLD)
+	var ch: int = m.chapter()
+	var cost: int = m.gear_pull_cost()
+	var odds: PackedStringArray = []
+	for i in m.RARITY_ODDS.size():
+		odds.append("%s %d%%" % [m.rarity_name(ch * m.CHAPTER + i), roundi(float(m.RARITY_ODDS[i]) * 100.0)])
+	_row("장비 뽑기  %d장      보석 %d      (%s)" % [ch + 1, cost, " · ".join(odds)], _pull_gear, m.gems() >= cost, GOLD)
 	for s: String in m.SLOT_ORDER:
 		var gr: Dictionary = m.gear(s)
-		_row(m.gear_text(s), Callable(), true, Color.WHITE if gr.is_empty() else m.RARITY_COLOR[int(gr["rar"])])
-	_row("같은 장비가 또 나오면 녹여서 강화하고, +5 를 채우면 한 등급 위로 합성됩니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+		_row(m.gear_text(s), Callable(), true, Color.WHITE if gr.is_empty() else m.rarity_color(int(gr["rar"])), m.gear_icon(s))
+	_row("같은 장비는 녹여서 강화하고, +5 를 채우면 한 등급 위로 합성됩니다. 등급에는 끝이 없습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+	# 다음 장: 세 장비가 모두 지금 장을 넘어서면 열린다. 거기서 처음 나오는 장갑을 미리 보여 준다
+	var next: int = (ch + 1) * m.CHAPTER
+	_row("다음 %d장   —   세 장비가 모두 [%s] 이(가) 되면 열림   ·   보석 %d   ·   새 등급 %s ~ %s" % [ch + 2, m.rarity_name(next),
+		roundi(m.PULL_COST * pow(m.PULL_GROW, ch + 1)), m.rarity_name(next), m.rarity_name(next + m.CHAPTER - 1)],
+		Callable(), true, m.rarity_color(next), m.gear_icon("glove", next, 0))
 
 
 func _pull_gear() -> void:
@@ -385,15 +401,26 @@ func _pull_gear() -> void:
 
 
 func _tab_pet() -> void:
-	_row("펫 뽑기      보석 %d      (같은 펫이 또 나오면 레벨이 오릅니다)" % m.PULL_COST, _pull_pet, m.gems() >= m.PULL_COST, GOLD)
-	for k: String in m.PET_ORDER:
-		var p: Dictionary = m.PETS[k]
+	var gen: int = m.pet_gen()
+	var cost: int = m.pet_pull_cost()
+	_row("펫 뽑기  %d세대      보석 %d      (또 나오면 레벨 +1 · 다 자란 펫이면 보석 절반을 돌려받음)" % [gen + 1, cost],
+		_pull_pet, m.gems() >= cost, GOLD)
+	for k: String in m.pet_ids(gen):
 		var lv: int = m.pet_lv(k)
 		if lv == 0:
 			_row("???   —   아직 만나지 못했습니다", Callable(), true, Color(0.6, 0.63, 0.72))
 		else:
-			_row("%s  Lv %d   —   %s" % [p["name"], lv, m.pet_text(k)], Callable(), true, Color.WHITE)
-	_row("만난 펫은 모두 분대가 되어 산타 옆에서 함께 싸웁니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+			var p: Dictionary = m.pet_info(k)
+			_row("%s  Lv %d%s   —   %s" % [p["name"], lv, " (다 자람)" if lv >= m.PET_MAX else "", m.pet_text(k)], Callable(), true,
+				Color.html(str(p["color"])).lightened(0.35) if p.has("color") else Color.WHITE, m.pet_icon(k))
+	if gen > 0:
+		var pw: float = m.pet_power()
+		var pc: float = m.pet_coin()
+		_row("지난 세대 %d마리는 다 자랐습니다   —   새 세대 효과 합계: 모든 피해 ×%s · 코인 ×%s" % [gen * 4,
+			m.Endless.fmt(pw) if pw >= 10000.0 else "%.2f" % pw, m.Endless.fmt(pc) if pc >= 10000.0 else "%.2f" % pc], Callable(), true, GOLD)
+	_row("네 마리를 모두 Lv %d 까지 키우면 다음 세대가 나옵니다 (보석 %d). 세대에는 끝이 없습니다." % [m.PET_MAX,
+		roundi(m.PULL_COST * pow(m.PET_GROW, gen + 1))], Callable(), true, Color(0.7, 0.75, 0.85))
+	_row("만난 펫은 함께 싸웁니다. 산타 옆에는 새 세대부터 %d마리가 서고, 나머지는 효과만 줍니다." % m.SQUAD_MAX, Callable(), true, Color(0.7, 0.75, 0.85))
 
 
 func _pull_pet() -> void:
@@ -402,7 +429,7 @@ func _pull_pet() -> void:
 
 func _set_pet(k: String) -> void:
 	m.set_pet(k)
-	_say("%s 을(를) 데리고 갑니다." % m.PETS[k]["name"])
+	_say("%s 을(를) 데리고 갑니다." % m.pet_name(k))
 
 
 func _tab_skin() -> void:
@@ -490,7 +517,9 @@ func _tab_rank() -> void:
 
 
 func _tab_dex() -> void:
-	_row("도감 %d / %d   ·   올린 항목 하나마다 모든 피해 +1%%   (지금 +%d%%)" % [m.dex_count(), m.DEX_TOTAL, m.dex_count()], Callable(), true, GOLD)
+	var extra: int = m.dex_extra()   # 끝없는 등급의 장비 · 새 세대 펫은 전체 수가 없어서 찾은 만큼만 센다
+	_row("도감 %d / %d%s   ·   올린 항목 하나마다 모든 피해 +1%%   (지금 +%d%%)" % [m.dex_count() - extra, m.DEX_TOTAL,
+		("  +  끝없는 등급 %d" % extra) if extra > 0 else "", m.dex_count()], Callable(), true, GOLD)
 	var book: Dictionary = m.d.get("dex", {})
 	for grp: Array in m.DEX_GROUPS:
 		var names: PackedStringArray = []
@@ -507,21 +536,30 @@ func _tab_dex() -> void:
 					if book.has("evo:" + k):
 						names.append(str(g.EVO[k][0]))
 			"pet:":
-				total = m.PET_ORDER.size()
-				for k: String in m.PET_ORDER:
-					if book.has("pet:" + k):
-						names.append(str(m.PETS[k]["name"]))
+				# 새로 찾은 것부터 보여 준다. 전체 수는 지금까지 열린 세대까지만 센다(세대에는 끝이 없다)
+				total = (m.pet_gen() + 1) * 4
+				for gen in range(m.pet_gen(), -1, -1):
+					for k: String in m.pet_ids(gen):
+						if book.has("pet:" + k) and names.size() < 12:
+							names.append(m.pet_name(k))
 			"gear:":
-				total = 12
-				for s: String in m.SLOT_ORDER:
-					for r in 4:
-						if book.has("gear:%s%d" % [s, r]):
-							names.append("%s %s" % [m.RARITY[r], m.SLOTS[s]["name"]])
+				# 전체 수는 지금 장에서 나올 수 있는 등급까지만 센다(등급에는 끝이 없다)
+				var top: int = (m.chapter() + 1) * m.CHAPTER
+				total = 3 * (top + 1)
+				for r in range(top, -1, -1):
+					for s: String in m.SLOT_ORDER:
+						if book.has("gear:%s%d" % [s, r]) and names.size() < 12:
+							names.append(("%s %s" % [m.RARITY[r], m.SLOTS[s]["name"]]) if r < m.RARITY.size() else m.gear_name(s, r))
 		var text := ", ".join(names) if names.size() > 0 else "아직 없음"
-		if text.length() > 62:
-			text = text.substr(0, 60) + "…"
+		if text.length() > 44:
+			text = text.substr(0, 42) + "…"
 		_row("%s  (%d / %d)      %s" % [grp[0], _have(book, str(grp[1])), total, text], Callable())
 	_row("처음 올릴 때마다 보석 3개를 받습니다.", Callable(), true, Color(0.7, 0.75, 0.85))
+
+
+## 배수를 짧게 적는다. 끝없는 등급에서는 수가 아주 커지므로 만 배부터는 줄여 쓴다.
+func _times(v: float) -> String:
+	return ("%.2f" % v) if v < 10000.0 else str(m.Endless.fmt(v))
 
 
 func _have(book: Dictionary, prefix: String) -> int:
